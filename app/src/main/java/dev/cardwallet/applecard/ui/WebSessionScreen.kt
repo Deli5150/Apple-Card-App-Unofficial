@@ -102,7 +102,7 @@ fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
                 Text("Done", color = androidx.compose.ui.graphics.Color.Black, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             }
         }
-        if (s.hint != null) {
+        if (!s.hint.isNullOrBlank()) {
             Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp))
                 .background(Wallet.Blue.copy(alpha = 0.18f)).padding(10.dp)) {
                 Text(s.hint, color = Wallet.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
@@ -135,8 +135,19 @@ fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
                             if (origin.toString().trimEnd('/') != CARD_ORIGIN || !isMainFrame) return@addWebMessageListener
                             val o = runCatching { JSONObject(message.data ?: return@addWebMessageListener) }.getOrNull() ?: return@addWebMessageListener
                             when (o.optString("kind")) {
-                                "json" -> { vm.ingest(o.optString("url"), o.optString("body")); captured++; status = "Signed in · $captured updates synced" }
+                                "json" -> { vm.ingest(o.optString("url"), o.optString("body")); captured++ }
+                                "sync-start" -> status = "Signed in · Syncing your account…"
+                                "sync-progress" -> status = "Syncing · ${o.optString("step")}"
+                                "csv-sync" -> vm.importCsv(o.optString("body"), fullHistory = o.optBoolean("complete"))
                                 "csv" -> { vm.importCsv(o.optString("body")); status = "Imported exported transactions" }
+                                "sync-done" -> {
+                                    val partial = o.optInt("exportFailures") > 0 || (o.optJSONArray("errors")?.length() ?: 0) > 0
+                                    status = if (partial) "Synced, with some gaps" else "Synced"
+                                    if (s.autoClose) {
+                                        vm.say(if (partial) "Synced. Some data couldn't be downloaded; try Sync again later." else "Your Apple Card is up to date")
+                                        vm.finishWebSession()
+                                    }
+                                }
                                 "ready" -> if (captured == 0) status = "Sign in to sync your account"
                                 "signin-opened", "signin-shown" -> if (captured == 0) status = "Sign in with your Apple Account"
                             }

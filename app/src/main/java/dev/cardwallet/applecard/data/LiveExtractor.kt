@@ -7,239 +7,163 @@ import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 
 /**
- * card.apple.com has no public API. While you are signed in inside the app, the page's own JSON
- * responses (from servicing-api-card.apple.com) are handed to this class, which pulls out the
- * figures it recognises. It is deliberately tolerant: it searches by key name rather than relying
- * on one exact schema, so small changes on Apple's side don't break it. Everything it saw is
- * also kept verbatim for the Data Inspector screen.
+ * Reads the JSON that card.apple.com gets from Apple's servicing API
+ * (https://servicing-api-card.apple.com/ccs/v1/web/…). Field names come from the site's own
+ * response validators, so each endpoint is read exactly rather than guessed:
+ *
+ *  users/accounts/                    { userInfo{firstName}, accounts[{account{accountId}}] }
+ *  users/accounts/{id}                { accountDetails{currentBalance, availableCredit, creditLimit,
+ *                                       remainingBalanceDue, remainingMinDue, paymentDueDate,
+ *                                       installmentBalance, purchases, pendingPurchases,
+ *                                       paymentsAndCredits, rewardsBalance}, paymentSummary{autoPay} }
+ *  users/accounts/{id}/statements     { statements[{statementBalance, minimumDue, purchases,
+ *                                       paymentsAndCredits, closingDate, paymentDueDate, rewardsEarned}] }
+ *  savings/users/accounts/{id}        { accountDetails{currentBalance, availableBalance, apy} }
+ *  savings/users/accounts/{id}/documents { statements[{closingBalance, closingDate, interestEarned,
+ *                                       totalDailyCashDeposits}] }
+ *
+ * Amounts arrive as strings ("219.73"). Transactions are not in any JSON endpoint; they come from
+ * the CSV export (see CsvImporter).
  */
 object LiveExtractor {
 
     data class Result(
         val summary: AccountSummary = AccountSummary(),
-        val transactions: List<Transaction> = emptyList(),
         val statements: List<Statement> = emptyList(),
         val savingsBalance: Double? = null,
         val savingsApy: Double? = null,
+        val savingsHistory: List<Pair<Long, Double>> = emptyList(),
         val savingsTx: List<SavingsTx> = emptyList(),
     )
 
+    private const val PREFIX = "/ccs/v1/web/"
+
+    /** Returns null when the response isn't one we use (it is still kept in the Data Inspector). */
     fun extract(url: String, body: String): Result? {
-        val root: Any = runCatching {
-            val t = body.trim()
-            if (t.startsWith("[")) JSONArray(t) else JSONObject(t)
-        }.getOrNull() ?: return null
-        val u = url.lowercase()
-        val isSavings = "savings" in u
-        val isStatements = "statement" in u
+        val path = runCatching { java.net.URI(url).path }.getOrNull()?.substringAfter(PREFIX, "")?.trimEnd('/') ?: return null
+        val json = runCatching { JSONObject(body.trim()) }.getOrNull() ?: return null
+        val seg = path.split('/')
+        return when {
+            path == "users/accounts" -> accountList(json)
+            seg.size == 3 && seg[0] == "users" && seg[1] == "accounts" -> creditAccount(json)
+            seg.size == 4 && seg[0] == "users" && seg[3] == "statements" -> creditStatements(json)
+            seg.size == 4 && seg[0] == "savings" && seg[1] == "users" && seg[2] == "accounts" -> savingsAccount(json)
+            seg.size == 5 && seg[0] == "savings" && seg[4] == "documents" -> savingsStatements(json)
+            else -> null
+        }
+    }
 
-        val leaves = mutableListOf<Pair<List<String>, Any>>()
-        walk(root, emptyList(), leaves)
+    private fun accountList(o: JSONObject): Result? {
+        val first = o.optJSONObject("userInfo")?.optString("firstName")?.takeIf { it.isNotBlank() } ?: return null
+        return Result(summary = AccountSummary(holderName = first))
+    }
 
-        var summary = AccountSummary()
-        var savingsBalance: Double? = null
-        var savingsApy: Double? = null
-        if (isSavings) {
-            savingsBalance = firstMoney(leaves, "currentbalance", "availablebalance", "accountbalance", "balance")
-            savingsApy = firstNumber(leaves, "apy", "annualpercentageyield", "interestrate", "rate")
-                ?.let { if (it < 0.2) it * 100 else it }
-        } else {
-            summary = AccountSummary(
-                cardBalance = firstMoney(leaves, "currentbalance", "cardbalance", "accountbalance", "balance"),
-                availableCredit = firstMoney(leaves, "availablecredit", "availabletospend", "availablebalance"),
-                creditLimit = firstMoney(leaves, "creditlimit", "totalcreditlimit", "creditline"),
-                statementBalance = firstMoney(leaves, "statementbalance", "laststatementbalance", "previousstatementbalance"),
-                remainingStatementBalance = firstMoney(leaves, "remainingstatementbalance", "remainingbalance", "remainingstatementamount"),
-                installmentBalance = firstMoney(leaves, "installmentbalance", "planbalance", "totalinstallmentbalance"),
-                totalBalance = firstMoney(leaves, "totalbalance"),
-                minimumPayment = firstMoney(leaves, "minimumpayment", "minimumpaymentdue", "minimumpaymentamount", "minimumdue"),
-                paymentDueEpoch = leaves.firstOrNull { (p, _) -> p.last().lowercase() in setOf("paymentduedate", "duedate", "nextpaymentduedate") }
-                    ?.second?.let { parseDate(it) },
-                lastFour = leaves.firstOrNull { (p, v) ->
-                    p.last().lowercase() in setOf("lastfour", "last4", "lastfourdigits", "suffix", "fpansuffix", "dpansuffix") &&
-                        v.toString().matches(Regex("\\d{4}"))
-                }?.second?.toString(),
-                holderName = leaves.firstOrNull { (p, _) -> p.last().lowercase() in setOf("firstname", "givenname") }?.second?.toString(),
+    private fun creditAccount(o: JSONObject): Result? {
+        val d = o.optJSONObject("accountDetails") ?: return null
+        val current = money(d, "currentBalance")
+        val installment = money(d, "installmentBalance")
+        return Result(summary = AccountSummary(
+            cardBalance = current,
+            availableCredit = money(d, "availableCredit"),
+            creditLimit = money(d, "creditLimit"),
+            remainingStatementBalance = money(d, "remainingBalanceDue"),
+            installmentBalance = installment ?: 0.0,
+            totalBalance = current?.let { it + (installment ?: 0.0) },
+            minimumPayment = money(d, "remainingMinDue"),
+            paymentDueEpoch = d.optString("paymentDueDate").takeIf { it.isNotBlank() }?.let { parseDate(it) },
+            cyclePurchases = money(d, "purchases"),
+            pendingPurchases = money(d, "pendingPurchases"),
+            cyclePaymentsAndCredits = money(d, "paymentsAndCredits"),
+            rewardsBalance = money(d, "rewardsBalance"),
+            autoPay = o.optJSONObject("paymentSummary")?.takeIf { it.has("autoPay") }?.optBoolean("autoPay"),
+        ))
+    }
+
+    private fun creditStatements(o: JSONObject): Result? {
+        val arr = o.optJSONArray("statements") ?: return null
+        val list = objects(arr).mapNotNull { s ->
+            val bal = money(s, "statementBalance") ?: return@mapNotNull null
+            val closing = date(s.optString("closingDate")) ?: return@mapNotNull null
+            Statement(
+                year = closing.year, month = closing.monthValue, balance = bal,
+                minimumDue = money(s, "minimumDue"),
+                purchases = money(s, "purchases"),
+                paymentsAndCredits = money(s, "paymentsAndCredits"),
+                rewardsEarned = money(s, "rewardsEarned"),
+                dueEpoch = s.optString("paymentDueDate").takeIf { it.isNotBlank() }?.let { parseDate(it) },
+                openingDay = date(s.optString("openingDate"))?.toString(),
+                closingDay = closing.toString(),
             )
         }
+        val latest = list.maxByOrNull { it.closingDay ?: "" }
+        return Result(
+            summary = AccountSummary(statementBalance = latest?.balance),
+            statements = list,
+        )
+    }
 
-        val txArrays = mutableListOf<JSONArray>()
-        findObjectArrays(root, txArrays)
-        val transactions = mutableListOf<Transaction>()
-        val statements = mutableListOf<Statement>()
-        val savingsTx = mutableListOf<SavingsTx>()
-        for (arr in txArrays) {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                when {
-                    isStatements || looksLikeStatement(o) -> toStatement(o)?.let(statements::add)
-                    isSavings -> toSavingsTx(o)?.let(savingsTx::add)
-                    else -> toTransaction(o)?.let(transactions::add)
-                }
+    private fun savingsAccount(o: JSONObject): Result? {
+        val d = o.optJSONObject("accountDetails") ?: return null
+        val bal = money(d, "currentBalance") ?: money(d, "availableBalance") ?: return null
+        val apy = money(d, "apy")?.let { if (it < 0.2) it * 100 else it }
+        return Result(savingsBalance = bal, savingsApy = apy)
+    }
+
+    private fun savingsStatements(o: JSONObject): Result? {
+        val arr = o.optJSONArray("statements") ?: return null
+        val zone = ZoneId.systemDefault()
+        val history = mutableListOf<Pair<Long, Double>>()
+        val tx = mutableListOf<SavingsTx>()
+        objects(arr).forEach { s ->
+            val closing = date(s.optString("closingDate")) ?: return@forEach
+            val ms = closing.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+            money(s, "closingBalance")?.let { history += ms to it }
+            money(s, "totalDailyCashDeposits")?.takeIf { it > 0 }?.let {
+                tx += SavingsTx(ms, "Apple Card", "Daily Cash · ${closing.month.name.lowercase().replaceFirstChar { c -> c.uppercase() }}", it)
             }
+            money(s, "interestEarned")?.takeIf { it > 0 }?.let { tx += SavingsTx(ms, "Interest Paid", "Added to Balance", it) }
         }
-        val r = Result(summary, transactions, statements, savingsBalance, savingsApy, savingsTx)
-        val empty = r.summary == AccountSummary() && transactions.isEmpty() && statements.isEmpty() &&
-            savingsBalance == null && savingsTx.isEmpty()
-        return if (empty) null else r
+        return Result(savingsHistory = history.sortedBy { it.first }, savingsTx = tx)
     }
 
-    // ---- tree helpers -------------------------------------------------------------------
+    // ---- helpers ------------------------------------------------------------------------------
 
-    private fun walk(node: Any?, path: List<String>, out: MutableList<Pair<List<String>, Any>>) {
-        when (node) {
-            is JSONObject -> {
-                // money objects like {"amount":"12.30","currencyCode":"USD"} are leaves
-                if (path.isNotEmpty() && moneyOf(node) != null) { out += path to node; return }
-                node.keys().forEach { k -> walk(node.opt(k), path + k, out) }
-            }
-            is JSONArray -> {} // arrays are handled separately (lists of transactions etc.)
-            null, JSONObject.NULL -> {}
-            else -> if (path.isNotEmpty()) out += path to node
-        }
-    }
+    private fun objects(a: JSONArray) = (0 until a.length()).mapNotNull { a.optJSONObject(it) }
 
-    private fun findObjectArrays(node: Any?, out: MutableList<JSONArray>) {
-        when (node) {
-            is JSONObject -> node.keys().forEach { findObjectArrays(node.opt(it), out) }
-            is JSONArray -> {
-                if (node.length() > 0 && node.opt(0) is JSONObject) out += node
-                for (i in 0 until node.length()) {
-                    val c = node.opt(i)
-                    if (c is JSONObject) c.keys().forEach { k -> val v = c.opt(k); if (v is JSONArray || v is JSONObject) findObjectArrays(v, out) }
-                }
-            }
-        }
-    }
-
-    private fun firstMoney(leaves: List<Pair<List<String>, Any>>, vararg keys: String): Double? {
-        for (k in keys) {
-            val hit = leaves.firstOrNull { (p, _) -> p.last().lowercase() == k } ?: continue
-            moneyOf(hit.second)?.let { return it }
-        }
-        return null
-    }
-
-    private fun firstNumber(leaves: List<Pair<List<String>, Any>>, vararg keys: String): Double? {
-        for (k in keys) {
-            val hit = leaves.firstOrNull { (p, _) -> p.last().lowercase() == k } ?: continue
-            moneyOf(hit.second)?.let { return it }
-        }
-        return null
+    private fun money(o: JSONObject, key: String): Double? {
+        if (!o.has(key) || o.isNull(key)) return null
+        return moneyOf(o.opt(key))
     }
 
     fun moneyOf(v: Any?): Double? = when (v) {
         is Number -> v.toDouble()
         is String -> CsvImporter.parseMoney(v)
-        is JSONObject -> {
-            val inner = listOf("amount", "value", "decimalValue", "amountValue").firstNotNullOfOrNull { k -> if (v.has(k)) v.opt(k) else null }
-            val looksMoney = v.has("currency") || v.has("currencyCode") || v.length() <= 3
-            if (inner != null && looksMoney && inner !is JSONObject) moneyOf(inner) else null
-        }
+        is JSONObject -> moneyOf(v.opt("amount") ?: v.opt("value"))
         else -> null
     }
 
+    private fun date(s: String?): LocalDate? {
+        if (s.isNullOrBlank()) return null
+        return parseDate(s)?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
+    }
+
+    private val compactOffset = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss[.SSS]xx")
+
+    /** Accepts "2026-12-31", ISO-8601 with or without zone, and "…-0500" offsets. */
     fun parseDate(v: Any?): Long? = when (v) {
-        is Number -> v.toLong().let { if (it < 100_000_000_000L) it * 1000 else it } // seconds vs millis
+        is Number -> v.toLong().let { if (it < 100_000_000_000L) it * 1000 else it }
         is String -> {
             val s = v.trim()
-            s.toLongOrNull()?.let { parseDate(it) }
-                ?: runCatching { OffsetDateTime.parse(s).toInstant().toEpochMilli() }.getOrNull()
+            runCatching { OffsetDateTime.parse(s).toInstant().toEpochMilli() }.getOrNull()
+                ?: runCatching { OffsetDateTime.parse(s, compactOffset).toInstant().toEpochMilli() }.getOrNull()
                 ?: runCatching { ZonedDateTime.parse(s).toInstant().toEpochMilli() }.getOrNull()
                 ?: runCatching { Instant.parse(s).toEpochMilli() }.getOrNull()
+                // date-only: noon local time, so the calendar day never shifts
                 ?: runCatching { LocalDate.parse(s.take(10)).atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() }.getOrNull()
-                ?: CsvImporter.parseDate(s)?.atTime(12, 0)?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
         }
         else -> null
-    }
-
-    private fun JSONObject.firstOf(vararg keys: String): Any? {
-        for (k in keys) {
-            val hit = keys().asSequence().firstOrNull { it.equals(k, ignoreCase = true) } ?: continue
-            val v = opt(hit)
-            if (v != null && v != JSONObject.NULL && v.toString().isNotBlank()) return v
-        }
-        return null
-    }
-
-    private fun nameOf(v: Any?): String? = when (v) {
-        is JSONObject -> v.firstOf("displayName", "name", "rawName", "merchantName")?.toString()
-        null -> null
-        else -> v.toString()
-    }
-
-    private val dateKeys = arrayOf("transactionDate", "date", "postedDate", "transactionTime", "authorizationDate", "timestamp", "createdDate", "transactionTimestamp", "postDate")
-    private val amountKeys = arrayOf("amount", "transactionAmount", "billingAmount", "value", "totalAmount")
-
-    private fun toTransaction(o: JSONObject): Transaction? {
-        val amountRaw = moneyOf(o.firstOf(*amountKeys)) ?: return null
-        val t = parseDate(o.firstOf(*dateKeys)) ?: return null
-        val merchant = nameOf(o.firstOf("merchant", "merchantName", "displayName", "name", "description", "rawDescription"))
-            ?.trim()?.ifEmpty { null } ?: return null
-        val typeRaw = o.firstOf("type", "transactionType", "category", "kind")?.toString()?.lowercase().orEmpty()
-        val statusRaw = o.firstOf("status", "transactionStatus", "state")?.toString()?.lowercase().orEmpty()
-        val creditFlag = o.firstOf("creditDebitIndicator", "direction", "isCredit")?.toString()?.lowercase()
-        val type = when {
-            "payment" in typeRaw -> TxType.PAYMENT
-            "refund" in typeRaw || "return" in typeRaw -> TxType.REFUND
-            "installment" in typeRaw -> TxType.INSTALLMENT
-            "interest" in typeRaw -> TxType.INTEREST
-            "adjust" in typeRaw -> TxType.ADJUSTMENT
-            "fee" in typeRaw -> TxType.FEE
-            "credit" in typeRaw -> TxType.CREDIT
-            else -> TxType.PURCHASE
-        }
-        // Normalise sign: charges positive, payments/credits negative.
-        val isCredit = type in setOf(TxType.PAYMENT, TxType.REFUND, TxType.CREDIT, TxType.ADJUSTMENT) ||
-            creditFlag == "credit" || creditFlag == "true"
-        val amount = if (isCredit) -kotlin.math.abs(amountRaw) else kotlin.math.abs(amountRaw)
-        val methodRaw = o.firstOf("paymentMethod", "entryMode", "presentmentType", "transactionMethod", "method")?.toString()?.lowercase().orEmpty()
-        val method = when {
-            "apple pay" in methodRaw || "applepay" in methodRaw || "contactless" in methodRaw || "inapp" in methodRaw -> PayMethod.APPLE_PAY
-            "card number" in methodRaw || "manual" in methodRaw || "ecommerce" in methodRaw || "cardnotpresent" in methodRaw -> PayMethod.CARD_NUMBER
-            "physical" in methodRaw || "chip" in methodRaw || "swipe" in methodRaw || "magstripe" in methodRaw -> PayMethod.PHYSICAL
-            type == TxType.INSTALLMENT -> PayMethod.INSTALLMENTS
-            else -> PayMethod.UNKNOWN
-        }
-        val rewardPct = moneyOf(o.firstOf("rewardsRate", "dailyCashPercentage", "rewardPercentage", "cashbackRate"))
-            ?.let { if (it < 1) (it * 100).toInt() else it.toInt() }
-            ?: when (method) { PayMethod.APPLE_PAY -> 2; PayMethod.CARD_NUMBER, PayMethod.PHYSICAL -> 1; else -> null }
-                ?.takeIf { type == TxType.PURCHASE }
-        val id = o.firstOf("transactionId", "id", "identifier", "uuid")?.toString() ?: "live-$t-${merchant.hashCode()}-$amount"
-        return Transaction(
-            id = "live-$id",
-            epochMillis = t,
-            merchant = merchant,
-            description = o.firstOf("description", "rawDescription")?.toString() ?: merchant,
-            amount = amount,
-            type = type,
-            category = if (type == TxType.PURCHASE || type == TxType.INSTALLMENT)
-                Category.fromApple(o.firstOf("merchantCategory", "category", "mcc", "industryCategory")?.toString()) else Category.OTHER,
-            pending = "pending" in statusRaw || "authoriz" in statusRaw,
-            method = method,
-            cashPercent = rewardPct,
-            location = o.firstOf("city", "location", "merchantCity")?.let { nameOf(it) },
-            source = "live",
-        )
-    }
-
-    private fun looksLikeStatement(o: JSONObject): Boolean =
-        o.keys().asSequence().any { it.lowercase().contains("statementbalance") || it.lowercase() == "statementid" }
-
-    private fun toStatement(o: JSONObject): Statement? {
-        val bal = moneyOf(o.firstOf("statementBalance", "balance", "closingBalance", "newBalance", "amount")) ?: return null
-        val t = parseDate(o.firstOf("statementDate", "closingDate", "endDate", "periodEnd", "date", "cycleEndDate")) ?: return null
-        val d = Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).toLocalDate()
-        return Statement(d.year, d.monthValue, bal)
-    }
-
-    private fun toSavingsTx(o: JSONObject): SavingsTx? {
-        val amt = moneyOf(o.firstOf(*amountKeys)) ?: return null
-        val t = parseDate(o.firstOf(*dateKeys)) ?: return null
-        val title = nameOf(o.firstOf("displayName", "description", "name", "counterparty", "type")) ?: "Transaction"
-        val sub = o.firstOf("type", "transactionType", "subtitle")?.toString().orEmpty()
-        return SavingsTx(t, title, sub, amt)
     }
 }

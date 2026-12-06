@@ -5,6 +5,8 @@ import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
 import kotlin.math.max
 
+private object Fmt0 { fun month(m: Int) = java.time.Month.of(m).name.lowercase().replaceFirstChar { it.uppercase() } }
+
 enum class Period { WEEK, MONTH, YEAR }
 
 /** A window of time on the Activity screen: [start, endExclusive). */
@@ -49,14 +51,33 @@ class Analytics(val data: CardData, private val settings: Repository.Settings, p
     val balanceIsEstimate = data.summary.cardBalance == null
 
     private val monthStart = today.withDayOfMonth(1)
-    val lastStatement: Statement? = data.statements.maxByOrNull { it.year * 100 + it.month }
-    val previousMonthBalance: Double = lastStatement?.balance ?: data.summary.statementBalance ?: 0.0
-    val newSpending = tx.filter { it.amount > 0 && !it.date.isBefore(monthStart) }.sumOf { it.amount }
-    val paymentsAndCredits = -tx.filter { it.amount < 0 && !it.date.isBefore(monthStart) }.sumOf { it.amount }
-    val remainingStatement: Double = data.summary.remainingStatementBalance ?: max(0.0, previousMonthBalance - paymentsAndCredits)
+    private val sm = data.summary
+    val lastStatement: Statement? = data.statements.maxByOrNull { it.closingDay ?: "%04d-%02d-99".format(it.year, it.month) }
+    /** Balance on the most recent statement (Wallet's "<Month> Balance"). */
+    val previousMonthBalance: Double = lastStatement?.balance ?: sm.statementBalance ?: 0.0
+    /** Month the latest statement covers; falls back to last calendar month. */
+    val statementMonthName: String = Fmt0.month(lastStatement?.month ?: today.minusMonths(1).monthValue)
+    private val cycleStart: LocalDate = lastStatement?.closingDay?.let { runCatching { LocalDate.parse(it).plusDays(1) }.getOrNull() } ?: monthStart
+    /** Spending since the last statement, including pending, exactly as Apple reports it when synced. */
+    val newSpending: Double = sm.cyclePurchases?.let { it + (sm.pendingPurchases ?: 0.0) }
+        ?: tx.filter { it.amount > 0 && !it.date.isBefore(cycleStart) }.sumOf { it.amount }
+    val paymentsAndCredits: Double = sm.cyclePaymentsAndCredits?.let { kotlin.math.abs(it) }
+        ?: -tx.filter { it.amount < 0 && !it.date.isBefore(cycleStart) }.sumOf { it.amount }
+    val remainingStatement: Double = sm.remainingStatementBalance ?: max(0.0, previousMonthBalance - paymentsAndCredits)
 
-    val yearCash: Double = tx.filter { it.date.year == today.year }.sumOf { it.dailyCash }
-    val yearCashKnown: Boolean = tx.any { it.cashPercent != null }
+    private val statementRewardsThisYear = data.statements.filter { it.year == today.year && it.rewardsEarned != null }
+    /** Daily Cash this year: from statements when synced (exact), else computed from known transaction rates. */
+    val yearCash: Double = if (statementRewardsThisYear.isNotEmpty()) statementRewardsThisYear.sumOf { it.rewardsEarned ?: 0.0 }
+        else tx.filter { it.date.year == today.year }.sumOf { it.dailyCash }
+    val yearCashKnown: Boolean = statementRewardsThisYear.isNotEmpty() || tx.any { it.cashPercent != null }
+
+    /** Daily Cash per statement month for [year], newest first. */
+    fun cashByMonth(year: Int): List<Pair<Int, Double>> {
+        val st = data.statements.filter { it.year == year && it.rewardsEarned != null }
+        return if (st.isNotEmpty()) st.map { it.month to (it.rewardsEarned ?: 0.0) }.filter { it.second > 0 }.sortedByDescending { it.first }
+        else (1..12).map { m -> m to tx.filter { it.date.year == year && it.date.monthValue == m }.sumOf { it.dailyCash } }
+            .filter { it.second > 0 }.reversed()
+    }
 
     fun latest(n: Int = 10) = tx.take(n)
 

@@ -1,36 +1,80 @@
 // Injected into https://card.apple.com only (never into Apple's sign-in frame).
-// It copies the JSON responses the page already receives from Apple's servicing API to the app,
-// and hands over the CSV produced by "Export Transactions". It never reads form fields.
+//  1. Copies the JSON responses the page receives from Apple's servicing API to the app.
+//  2. Once you're signed in, asks the same API (with the page's own session) for your statements,
+//     savings and a transaction export, so the app gets complete data without you clicking around.
+// It never reads form fields or your password.
 (function () {
   if (window.__appleCardBridgeInstalled) return;
   window.__appleCardBridgeInstalled = true;
   var bridge = window.AppleCardBridge;
   if (!bridge) return;
 
+  var API = 'https://servicing-api-card.apple.com/ccs/v1/web/';
+
   function send(obj) {
     try { bridge.postMessage(JSON.stringify(obj)); } catch (e) {}
   }
-  function interesting(url) {
-    try {
-      var u = new URL(url, location.href);
-      return /(^|\.)apple\.com$/.test(u.hostname) && !/idmsa|appleauth|\.js$|\.css$/.test(u.href);
-    } catch (e) { return false; }
+  function isApi(url) {
+    try { return new URL(url, location.href).hostname === 'servicing-api-card.apple.com'; } catch (e) { return false; }
   }
   function maybeJson(url, contentType, text) {
     if (!text || text.length < 2) return;
     var c = text.charAt(0);
     if ((contentType && contentType.indexOf('json') >= 0) || c === '{' || c === '[') {
       send({ kind: 'json', url: String(url), body: text });
+      try { learn(String(url), JSON.parse(text)); } catch (e) {}
     }
   }
 
-  // fetch
+  // ---- what we learn from the page's own traffic -----------------------------------------
+  var state = {
+    headers: {},          // X-Session-Id / X-Conversation-Id the page uses
+    accountId: null,
+    timeZone: null,
+    createdDate: null,
+    minimumDate: null,
+    savingsIds: [],
+    syncing: false,
+    synced: false,
+  };
+
+  function rememberHeaders(h) {
+    if (!h) return;
+    var get = function (k) {
+      if (typeof h.get === 'function') return h.get(k);
+      if (Array.isArray(h)) { for (var i = 0; i < h.length; i++) if (String(h[i][0]).toLowerCase() === k.toLowerCase()) return h[i][1]; return null; }
+      for (var key in h) if (key.toLowerCase() === k.toLowerCase()) return h[key];
+      return null;
+    };
+    ['X-Session-Id', 'X-Conversation-Id'].forEach(function (k) { var v = get(k); if (v) state.headers[k] = v; });
+  }
+
+  function learn(url, data) {
+    var path = url.replace(/^https:\/\/servicing-api-card\.apple\.com\/ccs\/v1\/web\//, '').split('?')[0];
+    if (path === 'users/accounts/' || path === 'users/accounts') {
+      var a = data && data.accounts && data.accounts[0];
+      if (a && a.account && a.account.accountId) state.accountId = a.account.accountId;
+    } else if (/^users\/accounts\/[^/]+$/.test(path) && data && data.accountDetails) {
+      state.accountId = data.accountId || state.accountId;
+      state.timeZone = data.productTimeZone || state.timeZone;
+      state.createdDate = data.accountDetails.createdDate || state.createdDate;
+      (data.supportedFeatures || []).forEach(function (f) {
+        if (f && f.identifier === 'exportTransactionDataRange' && f.minimumDate) state.minimumDate = f.minimumDate;
+      });
+    } else if (/^savings\/users\/accounts\/?$/.test(path) && data && data.accounts) {
+      state.savingsIds = data.accounts.map(function (x) { return (x.account || x).accountId; }).filter(Boolean);
+    }
+    maybeStartSync();
+  }
+
+  // ---- fetch / XHR hooks ------------------------------------------------------------------
   var origFetch = window.fetch;
   if (origFetch) {
     window.fetch = function (input, init) {
       var url = typeof input === 'string' ? input : (input && input.url) || '';
+      if (isApi(url)) rememberHeaders((init && init.headers) || (input && input.headers));
       return origFetch.apply(this, arguments).then(function (res) {
-        if (interesting(url)) {
+        if (isApi(url)) {
           try {
             var ct = res.headers.get('content-type') || '';
             res.clone().text().then(function (t) { maybeJson(res.url || url, ct, t); }).catch(function () {});
@@ -40,31 +84,149 @@
       });
     };
   }
-
-  // XMLHttpRequest
   var origOpen = XMLHttpRequest.prototype.open;
   var origSend = XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.open = function (method, url) {
-    this.__acUrl = url;
-    return origOpen.apply(this, arguments);
+  var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+  XMLHttpRequest.prototype.open = function (method, url) { this.__acUrl = url; return origOpen.apply(this, arguments); };
+  XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+    if (isApi(this.__acUrl)) { var o = {}; o[k] = v; rememberHeaders(o); }
+    return origSetHeader.apply(this, arguments);
   };
   XMLHttpRequest.prototype.send = function () {
     var xhr = this;
-    if (interesting(xhr.__acUrl)) {
+    if (isApi(xhr.__acUrl)) {
       xhr.addEventListener('load', function () {
         try {
-          if (xhr.responseType === '' || xhr.responseType === 'text') {
-            maybeJson(xhr.responseURL || xhr.__acUrl, xhr.getResponseHeader('content-type'), xhr.responseText);
-          } else if (xhr.responseType === 'json' && xhr.response) {
-            send({ kind: 'json', url: String(xhr.responseURL || xhr.__acUrl), body: JSON.stringify(xhr.response) });
-          }
+          if (xhr.responseType === '' || xhr.responseType === 'text') maybeJson(xhr.responseURL || xhr.__acUrl, xhr.getResponseHeader('content-type'), xhr.responseText);
+          else if (xhr.responseType === 'json' && xhr.response) maybeJson(xhr.responseURL || xhr.__acUrl, 'json', JSON.stringify(xhr.response));
         } catch (e) {}
       });
     }
     return origSend.apply(this, arguments);
   };
 
-  // "Export Transactions" downloads: keep track of blobs and catch the download click.
+  // ---- app-driven sync ---------------------------------------------------------------------
+  function uuid() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+      var r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+    });
+  }
+  function sessionId() {
+    try { return state.headers['X-Session-Id'] || sessionStorage.getItem('sessionId'); } catch (e) { return state.headers['X-Session-Id']; }
+  }
+  function api(path, opts) {
+    opts = opts || {};
+    var headers = { 'X-Request-Id': uuid(), 'X-Session-Id': sessionId() };
+    if (state.headers['X-Conversation-Id']) headers['X-Conversation-Id'] = state.headers['X-Conversation-Id'];
+    if (opts.body) headers['Content-Type'] = 'application/json';
+    return origFetch.call(window, API + path, { method: opts.method || 'GET', headers: headers, credentials: 'include', body: opts.body })
+      .then(function (res) {
+        if (!res.ok) throw new Error(path.split('/').slice(-1)[0] + ' HTTP ' + res.status);
+        return res.text();
+      })
+      .then(function (t) {
+        send({ kind: 'json', url: API + path, body: t });
+        var data = t ? JSON.parse(t) : {};
+        learn(API + path, data); // our own responses also tell us the open date, export range, etc.
+        return data;
+      });
+  }
+
+  // "2026-01-01T00:00:00-0500" in the account's time zone, the format the export endpoint expects.
+  function stamp(d, endOfDay) {
+    var tz = state.timeZone || 'America/New_York';
+    var parts = {};
+    new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' })
+      .formatToParts(d).forEach(function (p) { parts[p.type] = p.value; });
+    var hourTz = parseInt(parts.hour, 10) % 24;
+    var off = hourTz - d.getUTCHours(); if (off > 12) off -= 24; if (off < -12) off += 24;
+    var sign = off >= 0 ? '+' : '-';
+    var hh = String(Math.abs(off)).padStart(2, '0');
+    return parts.year + '-' + parts.month + '-' + parts.day + 'T' + (endOfDay ? '23:59:59' : '00:00:00') + sign + hh + '00';
+  }
+  function b64ToText(b64) {
+    var bin = atob(b64);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+
+  // "2024-03-10" → that calendar day at noon local time (new Date("2024-03-10") would be UTC midnight,
+  // i.e. the previous day in US time zones).
+  function day(s) {
+    if (!s) return null;
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s));
+    var d = m ? new Date(+m[1], +m[2] - 1, +m[3], 12) : new Date(s);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  function exportAll(id) {
+    var today = new Date();
+    // Earliest day Apple allows, but never before the account was opened. Apple Card launched Aug 2019.
+    var start = day(state.minimumDate) || day(state.createdDate) || new Date(2019, 7, 1, 12);
+    var opened = day(state.createdDate);
+    if (opened && opened > start) start = opened;
+    var ranges = [];
+    var cur = new Date(start.getFullYear(), start.getMonth(), start.getDate(), 12);
+    while (cur <= today) {
+      var end = new Date(cur.getFullYear() + 1, cur.getMonth(), cur.getDate() - 1, 12);   // ≤ 1 year per request
+      if (end > today) end = today;
+      ranges.push([new Date(cur), new Date(end)]);
+      cur = new Date(end.getFullYear(), end.getMonth(), end.getDate() + 1, 12);
+    }
+    var header = null, rows = [], failed = 0;
+    // newest first, so a partial failure still yields recent activity
+    return ranges.reverse().reduce(function (p, r, i) {
+      return p.then(function () {
+        send({ kind: 'sync-progress', step: 'Transactions ' + r[0].getFullYear(), done: i, total: ranges.length });
+        return api('users/accounts/' + id + '/exportTransactionData', {
+          method: 'POST',
+          body: JSON.stringify({ fileFormat: 'csv', beginDate: stamp(r[0], false), endDate: stamp(r[1], true) }),
+        }).then(function (res) {
+          if (!res || !res.transactionData) return;
+          var lines = b64ToText(res.transactionData).replace(/\r/g, '').split('\n').filter(function (l) { return l.trim().length; });
+          if (!lines.length) return;
+          if (!header) header = lines[0];
+          rows = rows.concat(lines.slice(1));
+        }).catch(function () { failed++; });
+      });
+    }, Promise.resolve()).then(function () {
+      if (header) send({ kind: 'csv-sync', complete: failed === 0, body: [header].concat(rows).join('\n') });
+      return { years: ranges.length, failed: failed };
+    });
+  }
+
+  function maybeStartSync() {
+    if (state.syncing || state.synced || !state.accountId || !sessionId()) return;
+    state.syncing = true;
+    var id = state.accountId;
+    var errors = [];
+    var soft = function (p) { return p.catch(function (e) { errors.push(String(e && e.message || e)); }); };
+    send({ kind: 'sync-start' });
+    // Give the page a moment to finish its own start-up requests (they also feed the app).
+    setTimeout(function () {
+      soft(api('users/accounts/' + id))
+        .then(function () { return soft(api('users/accounts/' + id + '/statements')); })
+        .then(function () { return soft(api('users/accounts/' + id + '/payments')); })
+        .then(function () {
+          return soft(api('savings/users/accounts/').then(function (list) {
+            var ids = ((list && list.accounts) || []).map(function (x) { return (x.account || x).accountId; }).filter(Boolean);
+            return ids.reduce(function (p, sid) {
+              return p.then(function () { return soft(api('savings/users/accounts/' + sid)); })
+                .then(function () { return soft(api('savings/users/accounts/' + sid + '/documents')); });
+            }, Promise.resolve());
+          }));
+        })
+        .then(function () { return exportAll(id).catch(function (e) { errors.push('export: ' + e.message); return { failed: 1 }; }); })
+        .then(function (r) {
+          state.syncing = false; state.synced = true;
+          send({ kind: 'sync-done', errors: errors, exportFailures: (r && r.failed) || 0 });
+        });
+    }, 1500);
+  }
+
+  // ---- "Export Transactions" clicks made by hand still work ----------------------------------
   var blobs = {};
   var origCreate = URL.createObjectURL;
   URL.createObjectURL = function (obj) {
@@ -75,37 +237,24 @@
   function handleDownload(a) {
     var href = a.href || '';
     var name = a.download || '';
-    var isCsv = /\.csv$/i.test(name) || /csv/i.test(href.slice(0, 40));
-    if (href.indexOf('blob:') === 0 && blobs[href]) {
-      var b = blobs[href];
-      if (isCsv || /csv|text/i.test(b.type || '')) {
-        b.text().then(function (t) { send({ kind: 'csv', name: name, body: t }); });
-        return true;
-      }
-    } else if (href.indexOf('data:text/csv') === 0) {
-      var comma = href.indexOf(',');
-      var data = href.slice(comma + 1);
-      var text = href.slice(0, comma).indexOf('base64') >= 0 ? atob(data) : decodeURIComponent(data);
-      send({ kind: 'csv', name: name, body: text });
+    if (href.indexOf('blob:') === 0 && blobs[href] && /\.csv$/i.test(name)) {
+      blobs[href].text().then(function (t) { send({ kind: 'csv', name: name, body: t }); });
       return true;
     }
     return false;
   }
   var origClick = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function () {
-    if (this.hasAttribute('download') && handleDownload(this)) return;
+    if (this.hasAttribute('download')) handleDownload(this); // still let the page's own download happen
     return origClick.apply(this, arguments);
   };
-  document.addEventListener('click', function (e) {
-    var a = e.target && e.target.closest ? e.target.closest('a[download]') : null;
-    if (a && handleDownload(a)) e.preventDefault();
-  }, true);
 
+  // ---- open Apple's sign-in form straight away ----------------------------------------------
   // The landing page's main panel doesn't paint in Android WebView, leaving only a small
-  // "Sign In" button in the corner. Open Apple's sign-in form for the user, once per page load.
+  // "Sign In" button in the corner. Press it for the user, once per page load.
   var tries = 0;
   var opener = setInterval(function () {
-    if (++tries > 60) return clearInterval(opener); // ~18s
+    if (++tries > 60 || state.accountId) return clearInterval(opener); // ~18s, or already signed in
     if (document.querySelector('iframe[src*="idmsa.apple.com"]')) { clearInterval(opener); send({ kind: 'signin-shown' }); return; }
     var btns = document.querySelectorAll('ui-button, button, [role=button]');
     for (var i = 0; i < btns.length; i++) {

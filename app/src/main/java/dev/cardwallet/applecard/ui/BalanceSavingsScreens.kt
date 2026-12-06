@@ -61,7 +61,6 @@ fun BalanceScreen(vm: AppViewModel) {
                 .onSuccess { vm.say("Exported ${a.tx.size} transactions") }.onFailure { vm.say("Export failed") }
         }
     }
-    val prevMonth = LocalDate.now().minusMonths(1).month.name.lowercase().replaceFirstChar { it.uppercase() }
 
     WalletPage(onBack = { vm.back() }, title = "Balance Details") {
         item { Text("Balance Details", style = Wallet.LargeTitle, modifier = Modifier.padding(start = 4.dp, top = 8.dp)) }
@@ -76,7 +75,7 @@ fun BalanceScreen(vm: AppViewModel) {
         }
         item {
             GroupCard {
-                KV("$prevMonth Balance", Fmt.money(a.previousMonthBalance))
+                KV("${a.statementMonthName} Balance", Fmt.money(a.previousMonthBalance))
                 KV("New Spending", Fmt.money(a.newSpending))
                 KV("Payments and Credits", "+" + Fmt.money(a.paymentsAndCredits), divider = false)
             }
@@ -108,7 +107,7 @@ fun BalanceScreen(vm: AppViewModel) {
                     val ym = YearMonth.of(s.year, s.month)
                     ListRow(
                         "${Fmt.month(s.month)} ${s.year}",
-                        "${ym.month.name.take(3).lowercase().replaceFirstChar { it.uppercase() }} 1 - ${ym.month.name.take(3).lowercase().replaceFirstChar { it.uppercase() }} ${ym.lengthOfMonth()}, ${s.year}",
+                        periodLabel(s, ym),
                         leading = { DocBadge() },
                         trailing = { Text(Fmt.money(s.balance), style = Wallet.Body) },
                         divider = i != st.lastIndex,
@@ -125,6 +124,14 @@ private fun DocBadge() {
     Box(Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)).background(Wallet.Bg), contentAlignment = Alignment.Center) {
         Icon(Icons.AutoMirrored.Filled.ReceiptLong, null, tint = Wallet.Text, modifier = Modifier.size(20.dp))
     }
+}
+
+/** "Nov 1 - Nov 30, 2026", using the real statement period when Apple provided it. */
+private fun periodLabel(s: dev.cardwallet.applecard.data.Statement, ym: YearMonth): String {
+    fun short(d: LocalDate) = d.month.name.take(3).lowercase().replaceFirstChar { it.uppercase() } + " " + d.dayOfMonth
+    val open = s.openingDay?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: ym.atDay(1)
+    val close = s.closingDay?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: ym.atEndOfMonth()
+    return "${short(open)} - ${short(close)}, ${close.year}"
 }
 
 fun toCsv(tx: List<Transaction>): String = buildString {

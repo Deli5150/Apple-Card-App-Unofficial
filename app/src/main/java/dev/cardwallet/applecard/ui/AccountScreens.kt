@@ -74,8 +74,8 @@ fun AccountScreen(vm: AppViewModel) {
         item { SectionHeader("Connect") }
         item {
             GroupCard {
-                ListRow("Sign In & Sync", "Sign in on card.apple.com. Your account data syncs as pages load.",
-                    titleColor = Wallet.Blue, onClick = { vm.go(Screen.Web("", "Sync", "Sign in, then open Payments, Statements and Savings to sync them")) })
+                ListRow("Sign In & Sync", "Sign in on card.apple.com. Balances, statements, savings and transactions sync automatically.",
+                    titleColor = Wallet.Blue, onClick = { vm.go(Screen.Web("", "Sync")) })
                 ListRow("Import Exported Transactions", "Choose the CSV from card.apple.com → Statements → Export Transactions.",
                     titleColor = Wallet.Blue, onClick = { picker.launch(arrayOf("text/*", "application/csv", "application/octet-stream", "*/*")) })
                 ListRow("Credit Limit", if (data.summary.creditLimit != null && settings.creditLimitOverride == null) "From card.apple.com" else "Used to estimate available credit",

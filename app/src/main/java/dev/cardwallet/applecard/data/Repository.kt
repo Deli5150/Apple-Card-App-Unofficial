@@ -37,7 +37,11 @@ class Repository(private val context: Context) {
             val o = JSONObject(settingsFile.readText())
             Settings(if (o.has("cl")) o.getDouble("cl") else null, o.optBoolean("bio"))
         }.getOrDefault(Settings())
-        _data.value = runCatching { CardData.fromJson(JSONObject(file.readText())) }.getOrNull() ?: CardData()
+        // Data saved by older versions (schema < 2) came from a guessing parser and may be wrong: drop it.
+        _data.value = runCatching {
+            val o = JSONObject(file.readText())
+            if (o.optInt("schema", 1) < CardData.SCHEMA) { file.delete(); null } else CardData.fromJson(o)
+        }.getOrNull() ?: CardData()
     }
 
     private suspend fun save(d: CardData) = withContext(Dispatchers.IO) {
@@ -54,16 +58,23 @@ class Repository(private val context: Context) {
         settingsFile.writeText(JSONObject().apply { s.creditLimitOverride?.let { put("cl", it) }; put("bio", s.biometricLock) }.toString())
     }
 
-    /** Import an Apple Card "Export Transactions" CSV. Returns the number of transactions read. */
-    suspend fun importCsv(text: String): Int {
+    /**
+     * Import an Apple Card "Export Transactions" CSV. Returns the number of transactions read.
+     * [fullHistory] = the app's own sync exported every year, so it replaces all transactions.
+     * Otherwise (a file you picked) it replaces only the days the file covers.
+     */
+    suspend fun importCsv(text: String, fullHistory: Boolean = false): Int {
         val parsed = withContext(Dispatchers.Default) { CsvImporter.parse(text) }
         val cur = _data.value
         val base = if (cur.source == DataSource.NONE) CardData(source = DataSource.CSV) else cur
-        val keep = base.transactions.filter { it.source == "live" }
-        val merged = dedupe(keep + parsed)
+        val merged = if (fullHistory || parsed.isEmpty()) parsed else {
+            val from = parsed.minOf { it.date }
+            val to = parsed.maxOf { it.date }
+            base.transactions.filter { it.date.isBefore(from) || it.date.isAfter(to) } + parsed
+        }
         save(base.copy(
             source = if (base.source == DataSource.LIVE) DataSource.LIVE else DataSource.CSV,
-            transactions = merged,
+            transactions = merged.sortedByDescending { it.epochMillis },
             lastSyncEpoch = System.currentTimeMillis(),
         ))
         return parsed.size
@@ -78,14 +89,19 @@ class Repository(private val context: Context) {
         val base = if (cur.source == DataSource.NONE) CardData(source = DataSource.LIVE) else cur
         val statements = (base.statements.associateBy { it.year * 100 + it.month } +
             result.statements.associateBy { it.year * 100 + it.month }).values.sortedBy { it.year * 100 + it.month }
-        val savings = if (result.savingsBalance != null || result.savingsTx.isNotEmpty() || result.savingsApy != null) {
+        val touchesSavings = result.savingsBalance != null || result.savingsApy != null ||
+            result.savingsTx.isNotEmpty() || result.savingsHistory.isNotEmpty()
+        val savings = if (touchesSavings) {
             val old = base.savings
             val bal = result.savingsBalance ?: old?.balance ?: 0.0
-            val hist = (old?.history.orEmpty() + (System.currentTimeMillis() to bal)).takeLast(400)
+            val day = 86_400_000L
+            val points = (old?.history.orEmpty() + result.savingsHistory +
+                (if (result.savingsBalance != null) listOf(System.currentTimeMillis() to bal) else emptyList()))
+                .associateBy { it.first / day }.values.sortedBy { it.first }
             Savings(
                 balance = bal,
                 apy = result.savingsApy ?: old?.apy,
-                history = hist,
+                history = points.takeLast(400),
                 transactions = (result.savingsTx + old?.transactions.orEmpty()).distinctBy { "${it.epochMillis}-${it.amount}-${it.title}" }
                     .sortedByDescending { it.epochMillis },
             )
@@ -93,22 +109,10 @@ class Repository(private val context: Context) {
         save(base.copy(
             source = DataSource.LIVE,
             summary = base.summary.merge(result.summary),
-            transactions = dedupe(result.transactions + base.transactions),
             statements = statements,
             savings = savings,
             lastSyncEpoch = System.currentTimeMillis(),
         ))
-    }
-
-    /** Prefer live records over CSV ones describing the same purchase. Pending entries get replaced. */
-    private fun dedupe(list: List<Transaction>): List<Transaction> {
-        val byId = LinkedHashMap<String, Transaction>()
-        list.forEach { byId.putIfAbsent(it.id, it) }
-        val seen = HashSet<String>()
-        return byId.values
-            .sortedWith(compareBy<Transaction> { if (it.source == "live") 0 else 1 }.thenBy { if (it.pending) 1 else 0 })
-            .filter { t -> seen.add("${t.date}|${"%.2f".format(t.amount)}|${t.merchant.lowercase().take(6)}") }
-            .sortedByDescending { it.epochMillis }
     }
 
     suspend fun clearAll() = withContext(Dispatchers.IO) {

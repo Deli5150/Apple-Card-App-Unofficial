@@ -123,7 +123,7 @@ fun PayScreen(vm: AppViewModel) {
             Text(heading, style = Wallet.Headline)
             Text(body, style = Wallet.Subhead.copy(color = Wallet.Secondary))
             Spacer(Modifier.height(8.dp))
-            Row(Modifier.clickable { vm.go(Screen.Web("", "Learn More")) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.clickable { vm.go(Screen.Web("", "Learn More", hint = "")) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Info, null, tint = Wallet.Blue, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
                 Text("Learn More", color = Wallet.Blue, fontSize = 16.sp)
             }

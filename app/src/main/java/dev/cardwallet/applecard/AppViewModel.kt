@@ -28,7 +28,10 @@ sealed interface Screen {
     data object Rewards : Screen
     data object CardInfo : Screen
     /** Signed-in browser session on card.apple.com. */
-    data class Web(val path: String = "", val title: String = "Apple Card", val hint: String? = null) : Screen
+    data class Web(val path: String = "", val title: String = "Apple Card", val hint: String? = null) : Screen {
+        /** Sign-in/sync visits return to the app by themselves once the sync finishes; task pages (pay, autopay…) stay open. */
+        val autoClose: Boolean get() = hint == null
+    }
 }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -49,13 +52,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun say(msg: String) { toast.value = msg }
 
-    fun importCsv(text: String) = viewModelScope.launch {
-        runCatching { repo.importCsv(text) }
+    fun importCsv(text: String, fullHistory: Boolean = false) = viewModelScope.launch {
+        runCatching { repo.importCsv(text, fullHistory) }
             .onSuccess { say("Imported $it transactions") }
             .onFailure { say(it.message ?: "Couldn't read that file") }
     }
 
     fun ingest(url: String, body: String) = viewModelScope.launch { repo.ingestLive(url, body) }
+
+    /** Leave the card.apple.com screen once its sync is done (only if it's still the screen on top). */
+    fun finishWebSession() = viewModelScope.launch {
+        kotlinx.coroutines.delay(600) // let the last messages land
+        if (current is Screen.Web) back()
+    }
 
     fun updateSettings(s: Repository.Settings) = viewModelScope.launch { repo.updateSettings(s) }
     fun clearAll() = viewModelScope.launch { repo.clearAll(); say("Data removed from this device") }

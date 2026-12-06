@@ -189,7 +189,7 @@ private fun Tiles(vm: AppViewModel, a: Analytics) {
                 Text("Sign in to see what's due.", style = Wallet.Subhead.copy(color = Wallet.Secondary))
             } else if (remaining <= 0.005) {
                 Text("No Payment Due", style = Wallet.Subhead)
-                val prev = LocalDate.now().minusMonths(1).month.name.lowercase().replaceFirstChar { it.uppercase() }
+                val prev = a.statementMonthName
                 Text("You've paid your $prev balance.", style = Wallet.Subhead.copy(color = Wallet.Secondary))
             } else {
                 Text("Payment Due", style = Wallet.Subhead)

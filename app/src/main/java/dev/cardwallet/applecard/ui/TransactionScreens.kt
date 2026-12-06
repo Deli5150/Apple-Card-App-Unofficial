@@ -212,7 +212,7 @@ fun InstallmentsScreen(vm: AppViewModel) {
 fun RewardsScreen(vm: AppViewModel) {
     val a = rememberAnalytics(vm)
     val year = java.time.LocalDate.now().year
-    val byMonth = (1..12).map { m -> m to a.tx.filter { it.date.year == year && it.date.monthValue == m }.sumOf { it.dailyCash } }.filter { it.second > 0 }.reversed()
+    val byMonth = a.cashByMonth(year)
     WalletPage(onBack = { vm.back() }, title = "Rewards & Offers") {
         item { Text("Daily Cash", style = Wallet.LargeTitle, modifier = Modifier.padding(start = 4.dp, top = 8.dp)) }
         item {

@@ -92,9 +92,31 @@ data class Transaction(
     }
 }
 
-data class Statement(val year: Int, val month: Int, val balance: Double) {
-    fun toJson() = JSONObject().put("y", year).put("m", month).put("b", balance)
-    companion object { fun fromJson(o: JSONObject) = Statement(o.getInt("y"), o.getInt("m"), o.getDouble("b")) }
+data class Statement(
+    val year: Int,
+    val month: Int,
+    val balance: Double,
+    val minimumDue: Double? = null,
+    val purchases: Double? = null,
+    val paymentsAndCredits: Double? = null,
+    val rewardsEarned: Double? = null,
+    val dueEpoch: Long? = null,
+    /** ISO dates (yyyy-MM-dd) of the statement period, when known. */
+    val openingDay: String? = null,
+    val closingDay: String? = null,
+) {
+    fun toJson() = JSONObject().put("y", year).put("m", month).put("b", balance).apply {
+        minimumDue?.let { put("min", it) }; purchases?.let { put("pur", it) }
+        paymentsAndCredits?.let { put("pc", it) }; rewardsEarned?.let { put("rw", it) }
+        dueEpoch?.let { put("due", it) }; openingDay?.let { put("od", it) }; closingDay?.let { put("cd", it) }
+    }
+    companion object {
+        private fun JSONObject.d(k: String) = if (has(k)) getDouble(k) else null
+        fun fromJson(o: JSONObject) = Statement(
+            o.getInt("y"), o.getInt("m"), o.getDouble("b"), o.d("min"), o.d("pur"), o.d("pc"), o.d("rw"),
+            if (o.has("due")) o.getLong("due") else null, o.optString("od").ifEmpty { null }, o.optString("cd").ifEmpty { null },
+        )
+    }
 }
 
 data class SavingsTx(val epochMillis: Long, val title: String, val subtitle: String, val amount: Double) {
@@ -143,6 +165,12 @@ data class AccountSummary(
     val paymentDueEpoch: Long? = null,
     val lastFour: String? = null,
     val holderName: String? = null,
+    /** Current statement cycle, straight from the account. */
+    val cyclePurchases: Double? = null,
+    val pendingPurchases: Double? = null,
+    val cyclePaymentsAndCredits: Double? = null,
+    val rewardsBalance: Double? = null,
+    val autoPay: Boolean? = null,
 ) {
     fun merge(o: AccountSummary) = AccountSummary(
         cardBalance = o.cardBalance ?: cardBalance,
@@ -156,6 +184,11 @@ data class AccountSummary(
         paymentDueEpoch = o.paymentDueEpoch ?: paymentDueEpoch,
         lastFour = o.lastFour ?: lastFour,
         holderName = o.holderName ?: holderName,
+        cyclePurchases = o.cyclePurchases ?: cyclePurchases,
+        pendingPurchases = o.pendingPurchases ?: pendingPurchases,
+        cyclePaymentsAndCredits = o.cyclePaymentsAndCredits ?: cyclePaymentsAndCredits,
+        rewardsBalance = o.rewardsBalance ?: rewardsBalance,
+        autoPay = o.autoPay ?: autoPay,
     )
 
     fun toJson() = JSONObject().apply {
@@ -164,6 +197,8 @@ data class AccountSummary(
         installmentBalance?.let { put("ib", it) }; totalBalance?.let { put("tb", it) }
         minimumPayment?.let { put("mp", it) }; paymentDueEpoch?.let { put("due", it) }
         lastFour?.let { put("l4", it) }; holderName?.let { put("name", it) }
+        cyclePurchases?.let { put("cp", it) }; pendingPurchases?.let { put("pp", it) }
+        cyclePaymentsAndCredits?.let { put("cpc", it) }; rewardsBalance?.let { put("rb", it) }; autoPay?.let { put("ap", it) }
     }
 
     companion object {
@@ -172,6 +207,7 @@ data class AccountSummary(
             o.d("cb"), o.d("ac"), o.d("cl"), o.d("sb"), o.d("rsb"), o.d("ib"), o.d("tb"), o.d("mp"),
             if (o.has("due")) o.getLong("due") else null,
             o.optString("l4").ifEmpty { null }, o.optString("name").ifEmpty { null },
+            o.d("cp"), o.d("pp"), o.d("cpc"), o.d("rb"), if (o.has("ap")) o.getBoolean("ap") else null,
         )
     }
 }
@@ -187,6 +223,7 @@ data class CardData(
     val lastSyncEpoch: Long? = null,
 ) {
     fun toJson() = JSONObject().apply {
+        put("schema", SCHEMA)
         put("source", source.name)
         put("summary", summary.toJson())
         put("tx", JSONArray().apply { transactions.forEach { put(it.toJson()) } })
@@ -196,6 +233,9 @@ data class CardData(
     }
 
     companion object {
+        /** Bump when stored data from older versions can't be trusted any more. */
+        const val SCHEMA = 2
+
         fun fromJson(o: JSONObject): CardData {
             val tx = o.optJSONArray("tx") ?: JSONArray()
             val st = o.optJSONArray("st") ?: JSONArray()
