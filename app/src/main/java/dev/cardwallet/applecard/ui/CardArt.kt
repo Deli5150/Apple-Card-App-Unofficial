@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.PathParser
@@ -80,12 +81,22 @@ fun CardArt(categoryWeights: Map<Category, Double>, lastFour: String?, paidOff: 
                 Offset(size.width * (t - 0.3f), 0f), Offset(size.width * (t + 0.5f), size.height)))
             drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.06f))))
 
-            // logo, top-left: white on the coloured card, soft grey on the plain white one
-            val logoH = size.height * 0.15f
+            // Logo, top-left, engraved into the card like the physical/Wallet card: an almost clear
+            // fill so the card colour shows through, a light bevelled rim and a faint shadow edge.
+            val logoH = size.height * 0.19f
             val s = logoH / 110f
-            translate(size.width * 0.055f, size.height * 0.08f) {
+            val px = 1f / s // one screen pixel in logo units
+            translate(size.width * 0.06f, size.height * 0.075f) {
                 scale(s, s, pivot = Offset.Zero) {
-                    drawPath(logo, if (paidOff) Color(0xFFB9B9C0) else Color.White.copy(alpha = 0.92f))
+                    val rim = if (paidOff) Color(0xFFC4C4CA) else Color.White
+                    // soft drop edge (below/right) — reads as the engraving's depth
+                    translate(0.8f * px, 1.2f * px) {
+                        drawPath(logo, Color.Black.copy(alpha = if (paidOff) 0.10f else 0.14f), style = Stroke(width = 1.6f * px))
+                    }
+                    // faint tint inside the engraving
+                    drawPath(logo, rim.copy(alpha = if (paidOff) 0.10f else 0.16f))
+                    // bright rim
+                    drawPath(logo, rim.copy(alpha = if (paidOff) 0.9f else 0.78f), style = Stroke(width = 1.4f * px))
                 }
             }
         }
