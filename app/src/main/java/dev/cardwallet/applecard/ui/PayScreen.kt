@@ -80,7 +80,6 @@ fun PayScreen(vm: AppViewModel) {
     val statement = a.remainingStatement.coerceAtMost(max)
     val minimum = (a.data.summary.minimumPayment ?: 0.0).coerceAtMost(max)
     var amount by remember { mutableDoubleStateOf(if (statement > 0) statement else round(max * 0.48)) }
-    var confirm by remember { mutableStateOf(false) }
     var other by remember { mutableStateOf(false) }
 
     val due = a.data.summary.paymentDueEpoch?.let { Fmt.localDate(it) }
@@ -139,20 +138,8 @@ fun PayScreen(vm: AppViewModel) {
             Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(horizontal = 32.dp, vertical = 20.dp).fillMaxWidth(),
             enabled = amount > 0,
-        ) { confirm = true }
+        ) { vm.go(Screen.Payment(amount)) }
     }
-
-    if (confirm) AlertDialog(
-        onDismissRequest = { confirm = false },
-        containerColor = Wallet.Surface2,
-        title = { Text("Pay ${Fmt.money(amount)}", color = Wallet.Text) },
-        text = {
-            Text("We'll open card.apple.com, fill in ${Fmt.money(amount)} and bring up Apple's \"Confirm and Authorize Payment\" screen. " +
-                "Check the bank account there, then tap Pay Now to send it. Nothing is paid until you tap it.", color = Wallet.Secondary)
-        },
-        confirmButton = { TextButton({ confirm = false; vm.go(Screen.Web("", "Payment", "Filling in ${Fmt.money(amount)}…", payAmount = amount)) }) { Text("Continue") } },
-        dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } },
-    )
 
     if (other) {
         var text by remember { mutableStateOf(String.format(java.util.Locale.US, "%.2f", amount)) }

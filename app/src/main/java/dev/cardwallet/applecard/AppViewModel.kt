@@ -28,6 +28,8 @@ sealed interface Screen {
     data class Installment(val id: String) : Screen
     data object Rewards : Screen
     data object CardInfo : Screen
+    /** Pay [amount] inside the app (card.apple.com runs out of sight). */
+    data class Payment(val amount: Double) : Screen
     /** Signed-in browser session on card.apple.com. */
     data class Web(
         val path: String = "",

@@ -112,7 +112,7 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit) {
     var lastDepth by remember { mutableStateOf(1) }
     val depth = vm.stack.size
     val screen = vm.current
-    if (vm.backgroundSyncing.value && vm.current !is Screen.Web) dev.cardwallet.applecard.ui.BackgroundSync(vm)
+    if (vm.backgroundSyncing.value && vm.current !is Screen.Web && vm.current !is Screen.Payment) dev.cardwallet.applecard.ui.BackgroundSync(vm)
     dev.cardwallet.applecard.ui.UpdateSheetHost()
     dev.cardwallet.applecard.ui.LogoLoader.enabled = vm.repo.settings.collectAsState().value.showLogos
     AnimatedContent(
@@ -151,6 +151,7 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit) {
             Screen.Rewards -> RewardsScreen(vm)
             Screen.CardInfo -> CardInfoScreen(vm)
             is Screen.Web -> WebSessionScreen(vm, s)
+            is Screen.Payment -> dev.cardwallet.applecard.ui.PaymentFlowScreen(vm, s)
         }
     }
 }

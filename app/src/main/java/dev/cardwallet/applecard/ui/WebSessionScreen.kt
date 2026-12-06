@@ -74,9 +74,44 @@ sealed interface WebEvent {
     data object SyncStarted : WebEvent
     data class Progress(val step: String) : WebEvent
     data class Done(val partial: Boolean) : WebEvent
-    /** Amount filled in and Apple's "Confirm and Authorize Payment" screen is open. */
-    data class PayReady(val amount: String) : WebEvent
+    /** Amount filled in and Apple's "Confirm and Authorize Payment" screen is open; [review] is what it says. */
+    data class PayReady(val amount: String, val review: PaymentReview) : WebEvent
     data class PayFillFailed(val reason: String) : WebEvent
+    /** After you approved it in the app: Apple scheduled the payment. */
+    data object PayDone : WebEvent
+    data class PayError(val reason: String) : WebEvent
+    /** No answer from Apple in time; it may or may not have gone through. */
+    data object PayUnknown : WebEvent
+}
+
+/** The contents of Apple's "Confirm and Authorize Payment" screen. */
+data class PaymentReview(
+    val title: String,
+    val bank: String,
+    val multipleBanks: Boolean,
+    val rows: List<Pair<String, String>>,
+    val summaryLabel: String,
+    val summaryAmount: String,
+    val note: String,
+    val hint: String,
+    val payLabel: String,
+) {
+    companion object {
+        fun from(o: JSONObject): PaymentReview {
+            val rows = o.optJSONArray("rows")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { it.optString("label") to it.optString("value") } }.orEmpty()
+            return PaymentReview(
+                title = o.optString("title").ifBlank { "Confirm and Authorize Payment" },
+                bank = o.optString("bank"),
+                multipleBanks = o.optInt("banks", 1) > 1,
+                rows = rows.filter { it.first.isNotBlank() },
+                summaryLabel = o.optString("summaryLabel"),
+                summaryAmount = o.optString("summaryAmount"),
+                note = o.optString("note"),
+                hint = o.optString("hint"),
+                payLabel = o.optString("payLabel").ifBlank { "Pay Now" },
+            )
+        }
+    }
 }
 
 /**
@@ -139,7 +174,10 @@ fun createCardWebView(
                         vm.markSynced()
                         onEvent(WebEvent.Done(partial))
                     }
-                    "pay-ready" -> onEvent(WebEvent.PayReady(o.optString("amount")))
+                    "pay-ready" -> onEvent(WebEvent.PayReady(o.optString("amount"), PaymentReview.from(o)))
+                    "pay-done" -> { vm.repo.addReport("✓ Payment scheduled"); onEvent(WebEvent.PayDone) }
+                    "pay-error" -> { vm.repo.addReport("✗ Payment: " + o.optString("reason")); onEvent(WebEvent.PayError(o.optString("reason"))) }
+                    "pay-unknown" -> onEvent(WebEvent.PayUnknown)
                     "pay-fill-failed" -> onEvent(WebEvent.PayFillFailed(o.optString("reason")))
                     "signin-opened", "signin-shown" -> {
                         if (!signInNoted) {
@@ -255,6 +293,7 @@ fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
                         when (e) {
                             WebEvent.SignInShown -> status = "Sign in with your Apple Account"
                             is WebEvent.PayReady -> { status = "Review and tap Pay Now"; hint = "Check the bank, then tap Pay Now to send $${e.amount}" }
+                            WebEvent.PayDone, is WebEvent.PayError, WebEvent.PayUnknown -> {}
                             is WebEvent.PayFillFailed -> { status = "Enter the amount below"; hint = "Couldn't fill it in automatically (${e.reason}). Enter $${String.format(java.util.Locale.US, "%.2f", s.payAmount ?: 0.0)} and tap Pay Now." }
                             WebEvent.SyncStarted -> status = "Signed in · Syncing your account…"
                             is WebEvent.Progress -> status = "Syncing · ${e.step}"

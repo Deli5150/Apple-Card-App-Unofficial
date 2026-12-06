@@ -76,12 +76,16 @@
   }
 
   // ---- fetch / XHR hooks ------------------------------------------------------------------
+  var payApi = null; // result of the payment request after you approved it
+  var paySent = false;
   var origFetch = window.fetch;
   if (origFetch) {
     window.fetch = function (input, init) {
       var url = typeof input === 'string' ? input : (input && input.url) || '';
       if (isApi(url)) rememberHeaders((init && init.headers) || (input && input.headers));
+      var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
       return origFetch.apply(this, arguments).then(function (res) {
+        if (isApi(url) && paySent && method === 'POST' && /payments?\b/i.test(url)) payApi = { ok: res.ok, status: res.status };
         if (isApi(url)) {
           try {
             var ct = res.headers.get('content-type') || '';
@@ -95,7 +99,7 @@
   var origOpen = XMLHttpRequest.prototype.open;
   var origSend = XMLHttpRequest.prototype.send;
   var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
-  XMLHttpRequest.prototype.open = function (method, url) { this.__acUrl = url; return origOpen.apply(this, arguments); };
+  XMLHttpRequest.prototype.open = function (method, url) { this.__acUrl = url; this.__acMethod = method; return origOpen.apply(this, arguments); };
   XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
     if (isApi(this.__acUrl)) { var o = {}; o[k] = v; rememberHeaders(o); }
     return origSetHeader.apply(this, arguments);
@@ -104,6 +108,7 @@
     var xhr = this;
     if (isApi(xhr.__acUrl)) {
       xhr.addEventListener('load', function () {
+        if (paySent && /^POST$/i.test(xhr.__acMethod || '') && /payments?\b/i.test(xhr.__acUrl)) payApi = { ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status };
         try {
           if (xhr.responseType === '' || xhr.responseType === 'text') maybeJson(xhr.responseURL || xhr.__acUrl, xhr.getResponseHeader('content-type'), xhr.responseText);
           else if (xhr.responseType === 'json' && xhr.response) maybeJson(xhr.responseURL || xhr.__acUrl, 'json', JSON.stringify(xhr.response));
@@ -309,16 +314,88 @@
         btn.click();
         var waits = 0;
         var w = setInterval(function () {
-          if (document.querySelector('.confirm-and-authorize-layout')) { clearInterval(w); send({ kind: 'pay-ready', amount: amount }); }
+          if (document.querySelector('.confirm-and-authorize-layout')) {
+            clearInterval(w);
+            // Let the dialog finish rendering (bank name loads with it), then hand its details to the app.
+            setTimeout(function () { send(Object.assign({ kind: 'pay-ready', amount: amount }, readConfirmation())); }, 400);
+          }
           else if (++waits > 40) { clearInterval(w); send({ kind: 'pay-fill-failed', reason: 'confirmation screen didn\u2019t open' }); }
         }, 250);
       }, 700);
     }, 250);
   }
 
+  function txt(el) { return el ? String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : ''; }
+  function money(t) { var m = String(t || '').replace(/,/g, '').match(/(\d+(?:\.\d+)?)/); return m ? parseFloat(m[1]) : NaN; }
+
+  // What Apple's "Confirm and Authorize Payment" screen says, so the app can show it natively.
+  function readConfirmation() {
+    var root = document.querySelector('.confirm-and-authorize-layout');
+    if (!root) return {};
+    var rows = [], bank = '', banks = 1;
+    var rowEls = root.querySelectorAll('.confirm-payment-content .flexible-row');
+    for (var i = 0; i < rowEls.length; i++) {
+      var kids = rowEls[i].children;
+      if (kids.length < 2) continue;
+      var label = txt(kids[0]), value = txt(kids[1]);
+      if (i === 0) {
+        bank = value;
+        if (kids[1].querySelector('[aria-haspopup=menu]')) banks = 2; // more than one bank to choose from
+      } else if (label) rows.push({ label: label, value: value });
+    }
+    var actions = root.parentElement ? root.parentElement.querySelectorAll('.confirm-payment-actions ui-button, .confirm-payment-actions button') : [];
+    var payLabel = '';
+    for (var j = 0; j < actions.length; j++) { var t = txt(actions[j]); if (/^Pay\b/i.test(t)) { payLabel = t; break; } }
+    return {
+      title: txt(root.querySelector('.confirm-payment-title')) || 'Confirm and Authorize Payment',
+      bank: bank, banks: banks, rows: rows,
+      summaryLabel: txt(root.querySelector('.confirm-payment-summary-label')),
+      summaryAmount: txt(root.querySelector('.confirm-payment-summary-amount')),
+      note: txt(root.querySelector('.confirm-payment-content footer, .confirm-payment-content .footer')),
+      hint: txt(root.querySelector('.confirm-payment-hint')),
+      payLabel: payLabel || 'Pay Now',
+    };
+  }
+
+  // Called by the app only after you tap Pay Now in the app (and authenticate). Presses Apple's own
+  // Pay Now on the confirmation screen, after checking the amount there is the one you chose.
+  window.__acConfirmPay = function (expected) {
+    if (paySent) return 'already';
+    var root = document.querySelector('.confirm-and-authorize-layout');
+    if (!root) { send({ kind: 'pay-error', reason: 'Apple\u2019s confirmation screen closed. Please try again.' }); return 'no-dialog'; }
+    var shown = money(txt(root.querySelector('.confirm-payment-summary-amount')));
+    if (!(Math.abs(shown - parseFloat(expected)) < 0.005)) {
+      send({ kind: 'pay-error', reason: 'Apple shows a different amount (' + txt(root.querySelector('.confirm-payment-summary-amount')) + '). Nothing was paid.' });
+      return 'mismatch';
+    }
+    var scope = root.parentElement || root;
+    var btns = scope.querySelectorAll('.confirm-payment-actions ui-button');
+    var pay = null;
+    for (var i = 0; i < btns.length; i++) if (/^Pay\b/i.test(txt(btns[i]))) { pay = btns[i]; break; }
+    if (!pay || pay.getAttribute('aria-disabled') === 'true') { send({ kind: 'pay-error', reason: 'Apple\u2019s Pay Now button isn\u2019t available. Nothing was paid.' }); return 'no-button'; }
+    paySent = true;
+    var live = document.getElementById('cw-aria-live-region');
+    var liveBefore = live ? txt(live) : '';
+    pay.click();
+    var ticks = 0;
+    var watch = setInterval(function () {
+      ticks++;
+      var l = document.getElementById('cw-aria-live-region');
+      var now = l ? txt(l) : '';
+      if (now !== liveBefore && /payment (scheduled|sent|submitted)/i.test(now)) { clearInterval(watch); send({ kind: 'pay-done', message: 'Payment scheduled' }); return; }
+      if (payApi && payApi.ok && !document.querySelector('.confirm-and-authorize-layout')) { clearInterval(watch); send({ kind: 'pay-done', message: 'Payment scheduled' }); return; }
+      var err = document.querySelector('.error-alert-pane, [role=alertdialog]');
+      if (err && txt(err)) { clearInterval(watch); send({ kind: 'pay-error', reason: txt(err).replace(/\s*(OK|Try Again)$/i, '') }); return; }
+      if (payApi && !payApi.ok && ticks > 8) { clearInterval(watch); send({ kind: 'pay-error', reason: 'Apple couldn\u2019t schedule the payment (error ' + payApi.status + ').' }); return; }
+      if (ticks > 240) { clearInterval(watch); send({ kind: 'pay-unknown' }); } // ~60s
+    }, 250);
+    return 'sent';
+  };
+
   function maybeStartSync() {
     goToRoute();
     prefillPayment();
+    if (window.__acPayAmount) return; // a payment visit: no full sync, just the payment
     if (state.syncing || state.synced || !state.accountId) return;
     state.syncing = true;
     var id = state.accountId;
