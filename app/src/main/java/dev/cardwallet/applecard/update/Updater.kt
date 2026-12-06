@@ -133,7 +133,7 @@ object Updater {
     }
 
     private fun fetchLatest(includeBetas: Boolean): ReleaseInfo? {
-        val conn = URL("https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases?per_page=20").openConnection() as HttpURLConnection
+        val conn = URL("https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases?per_page=100").openConnection() as HttpURLConnection
         conn.setRequestProperty("Accept", "application/vnd.github+json")
         conn.setRequestProperty("User-Agent", "card-wallet-android-updater")
         conn.connectTimeout = 15_000; conn.readTimeout = 20_000
