@@ -261,16 +261,36 @@
   // press the form's "Pay Now", which only opens Apple's "Confirm and Authorize Payment" screen.
   // The payment is sent only when YOU tap Pay Now on that confirmation screen; this never does.
   var payStarted = false;
+  function findButton(re) {
+    var els = document.querySelectorAll('ui-button, button, [role=button]');
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      if (el.closest('.ac-modal-pane, [role=dialog]')) continue;
+      if (re.test(el.textContent || '') && el.getAttribute('aria-disabled') !== 'true') return el.tagName === 'BUTTON' && el.parentElement && el.parentElement.tagName === 'UI-BUTTON' ? el.parentElement : el;
+    }
+    return null;
+  }
+
   function prefillPayment() {
     var amount = window.__acPayAmount;
     if (payStarted || !amount || !state.accountId) return;
     payStarted = true;
-    var tries = 0;
+    var tries = 0, openedMore = false;
     var timer = setInterval(function () {
       if (++tries > 80) { clearInterval(timer); send({ kind: 'pay-fill-failed', reason: 'payment form not found' }); return; } // ~20s
       var form = document.querySelector('form.one-time-payment');
       var input = form && form.querySelector('input.currency-input-primary');
-      if (!input) return;
+      if (!input) {
+        // Nothing due right now (paid, scheduled or processing): the form sits behind "Pay More" / "Pay Early".
+        if (!openedMore) {
+          var more = findButton(/^\s*(Pay More|Pay Early)\s*$/i);
+          if (more) { openedMore = true; more.click(); tries = Math.min(tries, 40); return; }
+        }
+        if (tries > 24 && !openedMore && document.querySelector('main') && /No Balance|You have no balance/i.test(document.querySelector('main').innerText || '')) {
+          clearInterval(timer); send({ kind: 'pay-fill-failed', reason: 'there\u2019s no balance to pay' }); return;
+        }
+        return;
+      }
       clearInterval(timer);
       try {
         input.focus();
@@ -282,7 +302,7 @@
       } catch (e) { send({ kind: 'pay-fill-failed', reason: 'could not type the amount' }); return; }
       // Give the page a moment to validate the amount, then open the confirmation screen.
       setTimeout(function () {
-        var btn = form.querySelector('.pay-one-time');
+        var btn = form.querySelector('.pay-one-time') || form.querySelector('ui-button[aria-haspopup=dialog], button[aria-haspopup=dialog]');
         var inner = btn && (btn.querySelector('button') || btn);
         var disabled = !btn || btn.hasAttribute('disabled') || btn.getAttribute('aria-disabled') === 'true' || (inner && inner.disabled);
         if (disabled) { send({ kind: 'pay-fill-failed', reason: 'Apple didn\u2019t accept $' + amount }); return; }
