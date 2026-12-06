@@ -147,6 +147,7 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit) {
             Screen.Inspector -> InspectorScreen(vm)
             Screen.Recurring -> RecurringScreen(vm)
             Screen.Installments -> InstallmentsScreen(vm)
+            is Screen.Installment -> dev.cardwallet.applecard.ui.InstallmentDetailScreen(vm, s.id)
             Screen.Rewards -> RewardsScreen(vm)
             Screen.CardInfo -> CardInfoScreen(vm)
             is Screen.Web -> WebSessionScreen(vm, s)

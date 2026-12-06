@@ -166,7 +166,7 @@ fun StatementScreen(vm: AppViewModel, year: Int, month: Int) {
         item {
             GroupCard {
                 ListRow("Download PDF Statement", "Opens Statements on card.apple.com", titleColor = Wallet.Blue, divider = false,
-                    onClick = { vm.go(Screen.Web("", "Statements", "Open Statements → ${Fmt.month(month)} $year")) })
+                    onClick = { vm.go(Screen.Web("/statements", "Statements", "Choose ${Fmt.month(month)} $year to download the PDF")) })
             }
         }
         item { SectionHeader("Transactions") }
@@ -180,7 +180,7 @@ fun SavingsScreen(vm: AppViewModel) {
     val s = a.data.savings
     var range by remember { mutableIntStateOf(4) }
     WalletPage(onBack = { vm.back() }, title = "Savings", trailing = {
-        CircleButton(Icons.Default.MoreHoriz, "More") { vm.go(Screen.Web("", "Savings", "Open Savings")) }
+        CircleButton(Icons.Default.MoreHoriz, "More") { vm.go(Screen.Web("/savings", "Savings", "")) }
     }) {
         item { Text("Savings", style = Wallet.LargeTitle, modifier = Modifier.padding(start = 4.dp, top = 8.dp)) }
         if (s == null) {
@@ -190,7 +190,7 @@ fun SavingsScreen(vm: AppViewModel) {
                         Text("No savings data yet", style = Wallet.Headline)
                         Text("Open Savings on card.apple.com while signed in and its balance and activity will appear here.", style = Wallet.Footnote)
                         Spacer(Modifier.height(10.dp))
-                        PrimaryButton("Open card.apple.com") { vm.go(Screen.Web("", "Savings", "Open Savings")) }
+                        PrimaryButton("Open card.apple.com") { vm.go(Screen.Web("/savings", "Savings", "")) }
                     }
                 }
             }
@@ -217,12 +217,6 @@ fun SavingsScreen(vm: AppViewModel) {
                     Spacer(Modifier.height(10.dp))
                     SegmentedControl(listOf("W", "M", "6M", "Y", "All"), range, Modifier.fillMaxWidth()) { range = it }
                 }
-            }
-        }
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                PrimaryButton("Withdraw", Modifier.weight(1f), dark = true) { vm.go(Screen.Web("", "Withdraw", "Open Savings → Withdraw")) }
-                PrimaryButton("Add Money", Modifier.weight(1f)) { vm.go(Screen.Web("", "Add Money", "Open Savings → Add Money")) }
             }
         }
         if (s.apy != null) item {

@@ -212,6 +212,13 @@ data class AccountSummary(
     }
 }
 
+/** One month of an installment plan's payment schedule. */
+data class InstallmentPayment(val dueEpoch: Long, val amount: Double, val paid: Double) {
+    val isPaid: Boolean get() = paid >= amount - 0.005
+    fun toJson() = JSONObject().put("due", dueEpoch).put("a", amount).put("p", paid)
+    companion object { fun fromJson(o: JSONObject) = InstallmentPayment(o.getLong("due"), o.getDouble("a"), o.optDouble("p", 0.0)) }
+}
+
 /** An Apple Card Monthly Installments plan (from the account's installmentPlans). */
 data class InstallmentPlan(
     val id: String,
@@ -228,6 +235,10 @@ data class InstallmentPlan(
     val nextDueEpoch: Long?,
     /** Product picture from Apple's own data (e.g. the Mac mini), when provided. */
     val imageUrl: String? = null,
+    /** Still owed for the current month (0 once this month's installment is paid). */
+    val dueNow: Double? = null,
+    val aprPercent: Double? = null,
+    val schedule: List<InstallmentPayment> = emptyList(),
 ) {
     val active: Boolean get() = state.equals("active", true) || state.equals("initiated", true)
 
@@ -235,6 +246,8 @@ data class InstallmentPlan(
         merchant?.let { put("m", it) }; remaining?.let { put("r", it) }; monthly?.let { put("mo", it) }
         paidToDate?.let { put("p", it) }; months?.let { put("d", it) }; startEpoch?.let { put("s", it) }
         endEpoch?.let { put("e", it) }; nextDueEpoch?.let { put("nd", it) }; imageUrl?.let { put("img", it) }
+        dueNow?.let { put("dn", it) }; aprPercent?.let { put("apr", it) }
+        put("sch", JSONArray().apply { schedule.forEach { put(it.toJson()) } })
     }
     companion object {
         private fun JSONObject.d(k: String) = if (has(k)) getDouble(k) else null
@@ -243,6 +256,8 @@ data class InstallmentPlan(
             o.getString("id"), o.optString("n"), o.optString("m").ifEmpty { null }, o.optString("st"), o.getDouble("t"),
             o.d("r"), o.d("mo"), o.d("p"), if (o.has("d")) o.getInt("d") else null, o.l("s"), o.l("e"), o.l("nd"),
             o.optString("img").ifEmpty { null },
+            o.d("dn"), o.d("apr"),
+            o.optJSONArray("sch")?.let { a -> (0 until a.length()).map { InstallmentPayment.fromJson(a.getJSONObject(it)) } } ?: emptyList(),
         )
     }
 }

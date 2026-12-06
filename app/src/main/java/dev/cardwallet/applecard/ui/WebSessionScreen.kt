@@ -98,6 +98,9 @@ fun createCardWebView(
     vm.repo.startReport(if (background) "in background" else "on screen")
     var signInNoted = false
     return WebView(c).apply {
+        // Must fill its space: with Compose's default WRAP_CONTENT height, Android WebView gives the page a
+        // 0-px viewport (100vh = 0), and card.apple.com — which sizes itself to the viewport — renders blank.
+        layoutParams = android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
         setBackgroundColor(android.graphics.Color.BLACK)
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
@@ -150,6 +153,11 @@ fun createCardWebView(
                     JSONObject.quote(id) + ")}catch(e){}})();"
                 WebViewCompat.addDocumentStartJavaScript(this, restore, setOf(CARD_ORIGIN))
             }
+            // Pages that only exist inside the site (Installments, Statements…) are reached by navigating
+            // there after sign-in; the page script reads this.
+            if (path.isNotEmpty() && path !in SERVER_ROUTES) {
+                WebViewCompat.addDocumentStartJavaScript(this, "window.__acRoute=" + JSONObject.quote(path) + ";", setOf(CARD_ORIGIN))
+            }
             WebViewCompat.addDocumentStartJavaScript(this, script, setOf(CARD_ORIGIN))
         }
 
@@ -178,9 +186,12 @@ fun createCardWebView(
             if (url.startsWith("blob:") || url.startsWith("data:")) return@setDownloadListener
             download(c, url, userAgent, contentDisposition, mimeType)
         }
-        loadUrl(CARD_ORIGIN + path)
+        loadUrl(CARD_ORIGIN + (if (path in SERVER_ROUTES) path else "/"))
     }
 }
+
+/** card.apple.com addresses the server serves directly; everything else is a route inside the site. */
+private val SERVER_ROUTES = setOf("/savings")
 
 /**
  * Signed-in card.apple.com session on screen. You sign in on Apple's own page (password and

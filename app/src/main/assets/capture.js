@@ -240,7 +240,24 @@
     });
   }
 
+  // Open a page that only exists inside the site (Installments, Statements…) once you're signed in.
+  var routed = false;
+  function goToRoute() {
+    var route = window.__acRoute;
+    if (routed || !route || !state.accountId) return;
+    routed = true;
+    setTimeout(function () {
+      if (location.pathname === route) return;
+      try {
+        history.pushState({}, '', route);
+        window.dispatchEvent(new PopStateEvent('popstate', { state: {} }));
+        send({ kind: 'routed', route: route });
+      } catch (e) {}
+    }, 1200);
+  }
+
   function maybeStartSync() {
+    goToRoute();
     if (state.syncing || state.synced || !state.accountId) return;
     state.syncing = true;
     var id = state.accountId;

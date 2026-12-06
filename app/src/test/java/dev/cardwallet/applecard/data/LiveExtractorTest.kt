@@ -65,6 +65,24 @@ class LiveExtractorTest {
         assertTrue(!plans.first { it.name == "AirPods Pro" }.active)
     }
 
+    @Test fun monthlyPaymentIsNotZeroWhenThisMonthIsPaid() {
+        val body = """{"accountId":"A1","accountDetails":{"currentBalance":"1","adjustedBalance":"1"},"installmentPlans":[
+          {"identifier":"P9","state":"active","apr":"0","duration":12,"totalAmount":"999.00",
+           "summary":{"startDate":"2026-09-01","currentBalance":"749.25","minimumDue":"0.00","minimumDueDate":"2026-12-31","paymentsToDateAmount":"249.75"},
+           "product":{"model":"iPhone","icon":{"2x":"https://example.apple.com/a.png","3x":"https://example.apple.com/b.png"}},
+           "payments":[{"originalAmountDue":"83.25","amountDue":"0.00","amountPaid":"83.25","dueDate":"2026-10-31"},
+                       {"originalAmountDue":"83.25","amountDue":"0.00","amountPaid":"83.25","dueDate":"2026-11-30"},
+                       {"originalAmountDue":"83.25","amountDue":"0.00","amountPaid":"83.25","dueDate":"2026-12-31"},
+                       {"originalAmountDue":"83.25","amountDue":"83.25","amountPaid":"0.00","dueDate":"2027-01-31"}]}]}"""
+        val p = LiveExtractor.extract(api + "users/accounts/A1", body)!!.installments!!.single()
+        assertEquals(83.25, p.monthly!!, 0.001)      // not the $0 minimumDue
+        assertEquals(0.0, p.dueNow!!, 0.001)
+        assertEquals(LocalDate.of(2027, 1, 31), day(p.nextDueEpoch))
+        assertEquals(4, p.schedule.size); assertEquals(3, p.schedule.count { it.isPaid })
+        assertEquals("https://example.apple.com/b.png", p.imageUrl)
+        assertEquals(0.0, p.aprPercent!!, 0.001)
+    }
+
     @Test fun csvVariants() {
         // date with time, separate debit/credit columns, a title line above the header
         val csv = "Apple Card Transactions\nDate,Description,Debit,Credit\n12/05/2026 10:31 AM,Coffee,4.50,\n12/04/2026 09:00 AM,Payment,,100.00\n"

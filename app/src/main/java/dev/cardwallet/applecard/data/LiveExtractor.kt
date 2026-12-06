@@ -96,10 +96,20 @@ object LiveExtractor {
             val summary = p.optJSONObject("summary")
             val product = p.optJSONObject("product")
             val merchant = p.optJSONObject("merchant")?.optString("name")?.takeIf { it.isNotBlank() }
-            val nextDue = p.optJSONArray("payments")?.let { pays ->
-                objects(pays).filter { (money(it, "amountDue") ?: 0.0) > (money(it, "amountPaid") ?: 0.0) }
-                    .mapNotNull { parseDate(it.optString("dueDate")) }.minOrNull()
-            } ?: summary?.optString("minimumDueDate")?.let { parseDate(it) }
+            // Payment schedule: one entry per month with the original amount, what's still due and what's paid.
+            val schedule = p.optJSONArray("payments")?.let { pays ->
+                objects(pays).mapNotNull { x ->
+                    val due = parseDate(x.optString("dueDate")) ?: return@mapNotNull null
+                    val amount = money(x, "originalAmountDue") ?: money(x, "amountDue") ?: return@mapNotNull null
+                    InstallmentPayment(due, amount, money(x, "amountPaid") ?: 0.0)
+                }.sortedBy { it.dueEpoch }
+            }.orEmpty()
+            val nextDue = schedule.firstOrNull { !it.isPaid }?.dueEpoch
+                ?: summary?.optString("minimumDueDate")?.takeIf { it.isNotBlank() }?.let { parseDate(it) }
+            // The real monthly payment: the usual scheduled amount (not minimumDue, which is $0 once this month is paid).
+            val months = if (p.has("duration")) p.optInt("duration") else null
+            val monthly = schedule.groupingBy { Math.round(it.amount * 100) }.eachCount().maxByOrNull { it.value }?.key?.let { it / 100.0 }
+                ?: months?.takeIf { it > 0 }?.let { Math.round(total / it * 100) / 100.0 }
             InstallmentPlan(
                 id = p.optString("identifier").ifEmpty { p.optString("transactionReferenceIdentifier") },
                 name = product?.optString("model")?.takeIf { it.isNotBlank() } ?: merchant ?: "Installment",
@@ -107,9 +117,12 @@ object LiveExtractor {
                 state = p.optString("state"),
                 total = total,
                 remaining = summary?.let { money(it, "currentBalance") },
-                monthly = summary?.let { money(it, "minimumDue") },
+                monthly = monthly,
+                dueNow = summary?.let { money(it, "minimumDue") },
+                aprPercent = moneyOf(p.opt("apr"))?.let { if (it < 1) it * 100 else it },
+                schedule = schedule,
                 paidToDate = summary?.let { money(it, "paymentsToDateAmount") },
-                months = if (p.has("duration")) p.optInt("duration") else null,
+                months = months,
                 startEpoch = summary?.optString("startDate")?.takeIf { it.isNotBlank() }?.let { parseDate(it) },
                 endEpoch = summary?.let { (it.optString("currentEndDate").ifBlank { it.optString("originalEndDate") }) }?.takeIf { it.isNotBlank() }?.let { parseDate(it) },
                 nextDueEpoch = nextDue,

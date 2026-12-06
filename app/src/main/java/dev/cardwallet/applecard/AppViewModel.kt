@@ -25,6 +25,7 @@ sealed interface Screen {
     data object Inspector : Screen
     data object Recurring : Screen
     data object Installments : Screen
+    data class Installment(val id: String) : Screen
     data object Rewards : Screen
     data object CardInfo : Screen
     /** Signed-in browser session on card.apple.com. */

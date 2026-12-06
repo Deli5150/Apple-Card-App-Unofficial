@@ -1,6 +1,7 @@
 package dev.cardwallet.applecard.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -196,7 +197,9 @@ fun InstallmentsScreen(vm: AppViewModel) {
             GroupCard {
                 ListRow("Installment Balance", trailing = { Text(Fmt.money(a.installmentBalance), style = Wallet.Body.copy(color = Wallet.Secondary)) },
                     showChevron = false)
-                ListRow("Due This Month", trailing = { Text(Fmt.money(active.sumOf { it.monthly ?: 0.0 }), style = Wallet.Body.copy(color = Wallet.Secondary)) },
+                ListRow("Monthly Payments", trailing = { Text(Fmt.money(active.sumOf { it.monthly ?: 0.0 }), style = Wallet.Body.copy(color = Wallet.Secondary)) },
+                    showChevron = false)
+                ListRow("Still Due This Month", trailing = { Text(Fmt.money(active.sumOf { it.dueNow ?: 0.0 }), style = Wallet.Body.copy(color = Wallet.Secondary)) },
                     showChevron = false, divider = false)
             }
         }
@@ -207,17 +210,11 @@ fun InstallmentsScreen(vm: AppViewModel) {
         }
         if (active.isNotEmpty()) {
             item { SectionHeader("Active") }
-            item { GroupCard { active.forEachIndexed { i, p -> PlanRow(p, i != active.lastIndex) } } }
+            item { GroupCard { active.forEachIndexed { i, p -> PlanRow(p, i != active.lastIndex) { vm.go(Screen.Installment(p.id)) } } } }
         }
         if (finished.isNotEmpty()) {
             item { SectionHeader("Completed") }
-            item { GroupCard { finished.forEachIndexed { i, p -> PlanRow(p, i != finished.lastIndex) } } }
-        }
-        item {
-            GroupCard {
-                ListRow("Manage Installment Plans", "Opens Apple Card Monthly Installments on card.apple.com", titleColor = Wallet.Blue, divider = false,
-                    onClick = { vm.go(Screen.Web("", "Installments", "Open Installments")) })
-            }
+            item { GroupCard { finished.forEachIndexed { i, p -> PlanRow(p, i != finished.lastIndex) { vm.go(Screen.Installment(p.id)) } } } }
         }
         if (charges.isNotEmpty()) {
             item { SectionHeader("Installment Charges") }
@@ -227,11 +224,11 @@ fun InstallmentsScreen(vm: AppViewModel) {
 }
 
 @Composable
-private fun PlanRow(p: dev.cardwallet.applecard.data.InstallmentPlan, divider: Boolean) {
+private fun PlanRow(p: dev.cardwallet.applecard.data.InstallmentPlan, divider: Boolean, onClick: () -> Unit) {
     val paid = p.paidToDate ?: p.remaining?.let { p.total - it } ?: 0.0
     val progress = if (p.total > 0) (paid / p.total).toFloat().coerceIn(0f, 1f) else 0f
     Column {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             MerchantIcon(p.merchant ?: p.name, dev.cardwallet.applecard.data.Category.SHOPPING, size = 44.dp, imageUrl = p.imageUrl)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -323,6 +320,74 @@ fun CardInfoScreen(vm: AppViewModel) {
         }
         item {
             GroupCard { ListRow("Open card.apple.com", titleColor = Wallet.Blue, divider = false, onClick = { vm.go(Screen.Web()) }) }
+        }
+    }
+}
+
+
+/** One installment plan: product, progress, monthly payment, schedule, and a way to pay ahead. */
+@Composable
+fun InstallmentDetailScreen(vm: AppViewModel, id: String) {
+    val a = rememberAnalytics(vm)
+    val p = a.data.installments.firstOrNull { it.id == id }
+    WalletPage(onBack = { vm.back() }, title = p?.name) {
+        if (p == null) { item { Text("Plan not found", style = Wallet.Headline) }; return@WalletPage }
+        val paid = p.paidToDate ?: p.remaining?.let { p.total - it } ?: p.schedule.sumOf { it.paid }
+        val remaining = p.remaining ?: (p.total - paid)
+        item {
+            Column(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                MerchantIcon(p.merchant ?: p.name, dev.cardwallet.applecard.data.Category.SHOPPING, size = 96.dp, imageUrl = p.imageUrl)
+                Spacer(Modifier.height(12.dp))
+                Text(p.name, style = Wallet.Title2, textAlign = TextAlign.Center)
+                p.merchant?.takeIf { it != p.name }?.let { Text(it, style = Wallet.Subhead.copy(color = Wallet.Secondary)) }
+                Spacer(Modifier.height(10.dp))
+                Text(Fmt.money(if (p.active) remaining else p.total), fontSize = 40.sp, fontWeight = FontWeight.Bold, color = Wallet.Text)
+                Text(if (p.active) "remaining of ${Fmt.money(p.total)}" else "paid in full", style = Wallet.Subhead.copy(color = Wallet.Secondary))
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { if (p.total > 0) (paid / p.total).toFloat().coerceIn(0f, 1f) else 0f },
+                    modifier = Modifier.padding(top = 14.dp).fillMaxWidth(0.8f).height(8.dp).clip(RoundedCornerShape(4.dp)),
+                    color = if (p.active) Wallet.Green else Wallet.Secondary, trackColor = Wallet.Surface3, drawStopIndicator = {},
+                )
+            }
+        }
+        item {
+            GroupCard {
+                fun row(label: String, value: String, divider: Boolean = true): @Composable () -> Unit = {
+                    ListRow(label, trailing = { Text(value, style = Wallet.Body.copy(color = Wallet.Secondary)) }, showChevron = false, divider = divider)
+                }
+                p.monthly?.let { row("Monthly Payment", Fmt.money(it))() }
+                if (p.active) p.dueNow?.let { row("Still Due This Month", Fmt.money(it))() }
+                if (p.active) p.nextDueEpoch?.let { row("Next Payment", Fmt.long(Fmt.localDate(it)))() }
+                row("Paid So Far", Fmt.money(paid))()
+                p.months?.let { m -> row("Term", "$m months" + (p.schedule.count { it.isPaid }.takeIf { it > 0 }?.let { " · $it paid" } ?: ""))() }
+                p.aprPercent?.let { row("APR", if (it == 0.0) "0% interest" else "%.2f%%".format(it))() }
+                p.startEpoch?.let { row("Started", Fmt.long(Fmt.localDate(it)))() }
+                p.endEpoch?.let { row(if (p.active) "Ends" else "Ended", Fmt.long(Fmt.localDate(it)), divider = false)() }
+            }
+        }
+        if (p.schedule.isNotEmpty()) {
+            item { SectionHeader("Payment Schedule") }
+            item {
+                val now = System.currentTimeMillis()
+                GroupCard {
+                    p.schedule.forEachIndexed { i, pay ->
+                        val (status, color) = when {
+                            pay.isPaid -> "Paid" to Wallet.Green
+                            pay.dueEpoch < now + 31L * 86_400_000 -> "Due" to Wallet.Orange
+                            else -> "Upcoming" to Wallet.Secondary
+                        }
+                        ListRow(
+                            Fmt.long(Fmt.localDate(pay.dueEpoch)), status,
+                            trailing = { Text(Fmt.money(pay.amount), style = Wallet.Body) },
+                            titleColor = Wallet.Text, showChevron = false, divider = i != p.schedule.lastIndex,
+                            leading = {
+                                androidx.compose.foundation.layout.Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp))
+                                    .background(color))
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 }
