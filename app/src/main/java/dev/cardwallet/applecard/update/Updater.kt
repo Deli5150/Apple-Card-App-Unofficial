@@ -75,6 +75,35 @@ object Updater {
     private const val KEY_BETAS = "include_betas"
     private const val AUTO_INTERVAL_MS = 6 * 60 * 60 * 1000L
 
+    /** The update sheet is showing (opened automatically for a new version, or from Account Details). */
+    val sheetOpen = MutableStateFlow(false)
+
+    private const val KEY_SKIPPED = "skipped_version"
+    private const val KEY_LATER_VERSION = "later_version"
+    private const val KEY_LATER_UNTIL = "later_until"
+    private const val DAY_MS = 24 * 60 * 60 * 1000L
+
+    /** "Later": don't offer this version again for a day. */
+    fun later(ctx: Context, v: AppVersion) {
+        ctx.getSharedPreferences(PREFS, 0).edit().putString(KEY_LATER_VERSION, v.toString())
+            .putLong(KEY_LATER_UNTIL, System.currentTimeMillis() + DAY_MS).apply()
+        sheetOpen.value = false
+    }
+
+    /** "Skip this version": never offer this version again (a newer one is still offered). */
+    fun skip(ctx: Context, v: AppVersion) {
+        ctx.getSharedPreferences(PREFS, 0).edit().putString(KEY_SKIPPED, v.toString()).apply()
+        sheetOpen.value = false
+    }
+
+    /** Whether a found version should pop the sheet open by itself. */
+    fun shouldOffer(ctx: Context, v: AppVersion): Boolean {
+        val p = ctx.getSharedPreferences(PREFS, 0)
+        if (p.getString(KEY_SKIPPED, null) == v.toString()) return false
+        if (p.getString(KEY_LATER_VERSION, null) == v.toString() && System.currentTimeMillis() < p.getLong(KEY_LATER_UNTIL, 0)) return false
+        return true
+    }
+
     fun includeBetas(ctx: Context) = ctx.getSharedPreferences(PREFS, 0).getBoolean(KEY_BETAS, true)
     fun setIncludeBetas(ctx: Context, v: Boolean) = ctx.getSharedPreferences(PREFS, 0).edit().putBoolean(KEY_BETAS, v).apply()
 
@@ -89,7 +118,8 @@ object Updater {
         if (_state.value is UpdateState.Downloading || _state.value is UpdateState.Installing) return
         _state.value = UpdateState.Checking
         val result = runCatching { withContext(Dispatchers.IO) { fetchLatest(includeBetas(ctx)) } }
-        ctx.getSharedPreferences(PREFS, 0).edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
+        // Only a successful check counts: a failed one (offline, no signal yet) is retried next time.
+        if (result.isSuccess) ctx.getSharedPreferences(PREFS, 0).edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
         _state.value = result.fold(
             onSuccess = { r -> if (r != null && r.version > AppVersion.current) UpdateState.Available(r) else UpdateState.UpToDate(System.currentTimeMillis()) },
             onFailure = { if (quiet) UpdateState.Idle else UpdateState.Failed("Couldn't check for updates (${it.message ?: "network error"})") },

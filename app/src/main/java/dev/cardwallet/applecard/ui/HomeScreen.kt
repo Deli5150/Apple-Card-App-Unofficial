@@ -92,7 +92,6 @@ fun HomeScreen(vm: AppViewModel, onExit: () -> Unit) {
         item {
             CardArt(a.cycleCategories, data.summary.lastFour, paidOff = a.paidOff, modifier = Modifier.padding(top = 4.dp).clickable { vm.go(Screen.CardInfo) })
         }
-        item { UpdateBanner() }
         if (vm.needsSignIn.value && data.source != DataSource.NONE) item {
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Wallet.Surface).clickable { vm.go(Screen.Web("", "Sign In")) }.padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically) {

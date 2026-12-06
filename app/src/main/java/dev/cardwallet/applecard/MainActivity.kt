@@ -60,9 +60,6 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) lifecycleScope.launch {
-            dev.cardwallet.applecard.update.Updater.autoCheck(applicationContext)
-        }
         // Financial data: keep it out of screenshots and the recent-apps preview (release builds).
         val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         if (!debuggable) window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
@@ -80,6 +77,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Look for app updates whenever the app comes to the foreground (at most every few hours).
+        lifecycleScope.launch { dev.cardwallet.applecard.update.Updater.autoCheck(applicationContext) }
         if (vm.loaded.value && vm.repo.settings.value.biometricLock && !unlocked.value) authenticate()
     }
 
@@ -113,6 +112,7 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit) {
     val depth = vm.stack.size
     val screen = vm.current
     if (vm.backgroundSyncing.value && vm.current !is Screen.Web) dev.cardwallet.applecard.ui.BackgroundSync(vm)
+    dev.cardwallet.applecard.ui.UpdateSheetHost()
     AnimatedContent(
         targetState = screen,
         transitionSpec = {
