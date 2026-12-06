@@ -83,11 +83,14 @@ fun CardArt(categoryWeights: Map<Category, Double>, lastFour: String?, paidOff: 
 
             // Logo, top-left, engraved into the card like the physical/Wallet card: an almost clear
             // fill so the card colour shows through, a light bevelled rim and a faint shadow edge.
-            val logoH = size.height * 0.19f
-            val s = logoH / 110f
+            // Proportions measured from the Wallet card: ~16.5% of the card's height, width ≈ 0.79×
+            // height, top-left at ~5.5% across / 4.5% down. The drawn shape spans x 9–86, y 4–105.
+            val logoH = size.height * 0.165f
+            val s = logoH / 101f
+            val sx = s * 1.04f
             val px = 1f / s // one screen pixel in logo units
-            translate(size.width * 0.06f, size.height * 0.075f) {
-                scale(s, s, pivot = Offset.Zero) {
+            translate(size.width * 0.055f - 9f * sx, size.height * 0.045f - 4f * s) {
+                scale(sx, s, pivot = Offset.Zero) {
                     val rim = if (paidOff) Color(0xFFC4C4CA) else Color.White
                     // soft drop edge (below/right) — reads as the engraving's depth
                     translate(0.8f * px, 1.2f * px) {
