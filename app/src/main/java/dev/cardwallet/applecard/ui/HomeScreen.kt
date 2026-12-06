@@ -94,13 +94,15 @@ fun HomeScreen(vm: AppViewModel, onExit: () -> Unit) {
             CardArt(monthCats, data.summary.lastFour, Modifier.padding(top = 4.dp).clickable { vm.go(Screen.CardInfo) })
         }
         item { UpdateBanner() }
-        if (data.source == DataSource.DEMO) item {
-            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Wallet.Surface).clickable { vm.go(Screen.Account) }.padding(14.dp)) {
-                Column {
-                    Text("Showing sample data", style = Wallet.Headline)
-                    Text("Sign in to card.apple.com or import your exported transactions to see your own account.", style = Wallet.Footnote)
-                    Text("Connect Account", color = Wallet.Blue, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
-                }
+        if (data.source == DataSource.NONE) item {
+            Column(Modifier.fillMaxWidth().clip(GroupShape).background(Wallet.Surface).padding(18.dp)) {
+                Text("Sign In to Apple Card", style = Wallet.Title2)
+                Text("Sign in with your Apple Account on card.apple.com to see your balance, payments, transactions and savings. " +
+                    "Nothing is shown until you sign in.", style = Wallet.Subhead.copy(color = Wallet.Secondary), modifier = Modifier.padding(top = 4.dp))
+                Spacer(Modifier.height(14.dp))
+                PrimaryButton("Sign In", Modifier.fillMaxWidth()) { vm.go(Screen.Web("", "Sign In")) }
+                Text("Import exported transactions instead", color = Wallet.Blue, fontSize = 15.sp,
+                    modifier = Modifier.padding(top = 12.dp).clickable { vm.go(Screen.Account) })
             }
         }
         item { Tiles(vm, a) }
@@ -169,7 +171,7 @@ private fun Tiles(vm: AppViewModel, a: Analytics) {
                 Text("Card Balance", style = Wallet.Subhead)
                 Text(Fmt.money(a.cardBalance), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Wallet.Text)
                 a.available?.let { Text("${Fmt.money(it)} Available", style = Wallet.Footnote) }
-                    ?: if (a.balanceIsEstimate) Text("Estimated from imported activity", style = Wallet.Footnote) else Unit
+                    ?: if (a.data.source == DataSource.CSV) Text("Estimated from imported activity", style = Wallet.Footnote) else Unit
             }
             Tile(Modifier.weight(1.15f).fillMaxWidth(), onClick = { vm.go(Screen.Activity(Period.YEAR)) }) {
                 Text("Yearly Activity", style = Wallet.Subhead)
@@ -179,10 +181,13 @@ private fun Tiles(vm: AppViewModel, a: Analytics) {
                     highlightIndex = LocalDate.now().monthValue - 1, barWidthFraction = 0.5f)
             }
         }
-        Tile(Modifier.weight(1f).fillMaxHeight(), onClick = { vm.go(Screen.Pay) }) {
+        Tile(Modifier.weight(1f).fillMaxHeight(), onClick = { if (a.data.source == DataSource.NONE) vm.go(Screen.Web("", "Sign In")) else vm.go(Screen.Pay) }) {
             val remaining = a.remainingStatement
             val due = s.paymentDueEpoch?.let { Fmt.localDate(it) }
-            if (remaining <= 0.005) {
+            if (a.data.source == DataSource.NONE) {
+                Text("Payments", style = Wallet.Subhead)
+                Text("Sign in to see what's due.", style = Wallet.Subhead.copy(color = Wallet.Secondary))
+            } else if (remaining <= 0.005) {
                 Text("No Payment Due", style = Wallet.Subhead)
                 val prev = LocalDate.now().minusMonths(1).month.name.lowercase().replaceFirstChar { it.uppercase() }
                 Text("You've paid your $prev balance.", style = Wallet.Subhead.copy(color = Wallet.Secondary))
@@ -193,9 +198,11 @@ private fun Tiles(vm: AppViewModel, a: Analytics) {
                 s.minimumPayment?.takeIf { it > 0 }?.let { Text("Minimum ${Fmt.money(it)}", style = Wallet.Footnote) }
             }
             Spacer(Modifier.weight(1f))
-            Box(Modifier.fillMaxWidth().height(40.dp).clip(CircleShape).background(Wallet.Surface3).clickable { vm.go(Screen.Pay) },
+            val connected = a.data.source != DataSource.NONE
+            Box(Modifier.fillMaxWidth().height(40.dp).clip(CircleShape).background(Wallet.Surface3)
+                .clickable { if (connected) vm.go(Screen.Pay) else vm.go(Screen.Web("", "Sign In")) },
                 contentAlignment = Alignment.Center) {
-                Text(if (remaining <= 0.005) "Pay More" else "Pay", style = Wallet.Headline)
+                Text(if (!connected) "Sign In" else if (remaining <= 0.005) "Pay More" else "Pay", style = Wallet.Headline)
             }
         }
     }

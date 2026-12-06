@@ -92,7 +92,7 @@ fun BalanceScreen(vm: AppViewModel) {
                 KV("Total Balance", Fmt.money(a.totalBalance))
                 KV("Available Credit", a.available?.let(Fmt::money) ?: "—", divider = false)
             }
-            if (a.balanceIsEstimate) FootnoteText("Balances are estimated from imported transactions. Sign in to card.apple.com for exact figures.", Modifier.padding(top = 6.dp))
+            if (a.data.source == dev.cardwallet.applecard.data.DataSource.CSV) FootnoteText("Balances are estimated from imported transactions. Sign in to card.apple.com for exact figures.", Modifier.padding(top = 6.dp))
         }
         item { SectionHeader("Statements") }
         item {

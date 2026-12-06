@@ -40,9 +40,9 @@ fun CardArt(categoryWeights: Map<Category, Double>, lastFour: String?, modifier:
     val t by rememberInfiniteTransition(label = "sheen").animateFloat(
         0f, 1f, infiniteRepeatable(tween(14_000, easing = LinearEasing), RepeatMode.Restart), label = "t",
     )
+    // No spending yet → plain titanium card; the glow only appears once there's activity to paint it with.
     val weights = categoryWeights.filterValues { it > 0 }.entries.sortedByDescending { it.value }.take(4)
-        .ifEmpty { listOf(java.util.AbstractMap.SimpleEntry(Category.SHOPPING, 1.0), java.util.AbstractMap.SimpleEntry(Category.FOOD, 0.6)) }
-    val total = weights.sumOf { it.value }
+    val total = weights.sumOf { it.value }.coerceAtLeast(1.0)
 
     Box(modifier.fillMaxWidth().aspectRatio(1.586f).shadow(18.dp, shape).clip(shape)) {
         Canvas(Modifier.fillMaxSize()) {
@@ -63,7 +63,7 @@ fun CardArt(categoryWeights: Map<Category, Double>, lastFour: String?, modifier:
             drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.06f))))
         }
         Text(
-            "Card", color = Color.White.copy(alpha = 0.92f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
+            "Card", color = if (weights.isEmpty()) Color(0xFF8E8E93) else Color.White.copy(alpha = 0.92f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.align(Alignment.TopStart).padding(16.dp),
         )
         if (lastFour != null) Text(

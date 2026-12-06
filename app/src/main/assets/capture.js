@@ -101,5 +101,22 @@
     if (a && handleDownload(a)) e.preventDefault();
   }, true);
 
+  // The landing page's main panel doesn't paint in Android WebView, leaving only a small
+  // "Sign In" button in the corner. Open Apple's sign-in form for the user, once per page load.
+  var tries = 0;
+  var opener = setInterval(function () {
+    if (++tries > 60) return clearInterval(opener); // ~18s
+    if (document.querySelector('iframe[src*="idmsa.apple.com"]')) { clearInterval(opener); send({ kind: 'signin-shown' }); return; }
+    var btns = document.querySelectorAll('ui-button, button, [role=button]');
+    for (var i = 0; i < btns.length; i++) {
+      if (/^\s*sign in\s*$/i.test(btns[i].textContent || '') && btns[i].offsetWidth > 0) {
+        clearInterval(opener);
+        btns[i].click();
+        send({ kind: 'signin-opened' });
+        return;
+      }
+    }
+  }, 300);
+
   send({ kind: 'ready', url: location.href });
 })();

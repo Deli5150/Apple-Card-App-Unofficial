@@ -113,6 +113,7 @@ fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
         AndroidView(
             modifier = Modifier.fillMaxSize().imePadding(),
             factory = { c ->
+                if (dev.cardwallet.applecard.BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
                 WebView(c).apply {
                     setBackgroundColor(android.graphics.Color.BLACK)
                     settings.javaScriptEnabled = true
@@ -121,9 +122,10 @@ fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
                     settings.setSupportMultipleWindows(false)
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
-                    // Apple's sign-in works best with a Safari-like user agent.
-                    settings.userAgentString =
-                        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
+                    // Present as regular Chrome for Android. Pretending to be an iPhone makes Apple's sign-in
+                    // attempt iOS-only steps, and the "; wv" WebView marker can trigger "unsupported browser" paths.
+                    settings.userAgentString = android.webkit.WebSettings.getDefaultUserAgent(c)
+                        .replace("; wv)", ")").replace(Regex("""\s*Version/\d+(\.\d+)*"""), "")
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
@@ -136,6 +138,7 @@ fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
                                 "json" -> { vm.ingest(o.optString("url"), o.optString("body")); captured++; status = "Signed in · $captured updates synced" }
                                 "csv" -> { vm.importCsv(o.optString("body")); status = "Imported exported transactions" }
                                 "ready" -> if (captured == 0) status = "Sign in to sync your account"
+                                "signin-opened", "signin-shown" -> if (captured == 0) status = "Sign in with your Apple Account"
                             }
                         }
                     }
@@ -160,6 +163,10 @@ fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
                     }
                     webChromeClient = object : android.webkit.WebChromeClient() {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) { progress = newProgress }
+                        override fun onConsoleMessage(m: android.webkit.ConsoleMessage): Boolean {
+                            if (dev.cardwallet.applecard.BuildConfig.DEBUG) android.util.Log.d("CardWeb", "${m.messageLevel()} ${m.sourceId()}:${m.lineNumber()} ${m.message()}")
+                            return true
+                        }
                     }
                     // Statement PDFs and other non-blob downloads go through the system download manager.
                     setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->

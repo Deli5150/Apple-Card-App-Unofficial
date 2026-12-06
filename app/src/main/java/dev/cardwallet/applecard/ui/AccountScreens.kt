@@ -100,7 +100,6 @@ fun AccountScreen(vm: AppViewModel) {
         item {
             GroupCard {
                 ListRow("Data Inspector", "See what was received from card.apple.com", onClick = { vm.go(Screen.Inspector) })
-                if (data.source != DataSource.DEMO) ListRow("Show Sample Data", onClick = { vm.resetDemo() })
                 ListRow("Sign Out of card.apple.com", titleColor = Wallet.Red, showChevron = false,
                     onClick = { signOutWeb { vm.say("Signed out of card.apple.com") } })
                 ListRow("Remove All Data From This Device", titleColor = Wallet.Red, showChevron = false, divider = false, onClick = { confirmClear = true })

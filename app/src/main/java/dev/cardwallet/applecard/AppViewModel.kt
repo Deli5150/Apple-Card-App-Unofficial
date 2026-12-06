@@ -58,6 +58,5 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun ingest(url: String, body: String) = viewModelScope.launch { repo.ingestLive(url, body) }
 
     fun updateSettings(s: Repository.Settings) = viewModelScope.launch { repo.updateSettings(s) }
-    fun resetDemo() = viewModelScope.launch { repo.resetToDemo(); say("Showing sample data") }
     fun clearAll() = viewModelScope.launch { repo.clearAll(); say("Data removed from this device") }
 }

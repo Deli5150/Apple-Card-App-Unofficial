@@ -37,12 +37,12 @@ class Repository(private val context: Context) {
             val o = JSONObject(settingsFile.readText())
             Settings(if (o.has("cl")) o.getDouble("cl") else null, o.optBoolean("bio"))
         }.getOrDefault(Settings())
-        _data.value = runCatching { CardData.fromJson(JSONObject(file.readText())) }.getOrNull() ?: DemoData.generate()
+        _data.value = runCatching { CardData.fromJson(JSONObject(file.readText())) }.getOrNull() ?: CardData()
     }
 
     private suspend fun save(d: CardData) = withContext(Dispatchers.IO) {
         _data.value = d
-        if (d.source == DataSource.DEMO) file.delete() else {
+        if (d.source == DataSource.NONE) file.delete() else {
             val tmp = File(file.parentFile, file.name + ".tmp")
             tmp.writeText(d.toJson().toString())
             tmp.renameTo(file)
@@ -58,7 +58,7 @@ class Repository(private val context: Context) {
     suspend fun importCsv(text: String): Int {
         val parsed = withContext(Dispatchers.Default) { CsvImporter.parse(text) }
         val cur = _data.value
-        val base = if (cur.source == DataSource.DEMO) CardData(source = DataSource.CSV) else cur
+        val base = if (cur.source == DataSource.NONE) CardData(source = DataSource.CSV) else cur
         val keep = base.transactions.filter { it.source == "live" }
         val merged = dedupe(keep + parsed)
         save(base.copy(
@@ -75,7 +75,7 @@ class Repository(private val context: Context) {
         _captures.value = (listOf(Capture(System.currentTimeMillis(), url, body.take(200_000), result != null)) + _captures.value).take(60)
         result ?: return
         val cur = _data.value
-        val base = if (cur.source == DataSource.DEMO) CardData(source = DataSource.LIVE) else cur
+        val base = if (cur.source == DataSource.NONE) CardData(source = DataSource.LIVE) else cur
         val statements = (base.statements.associateBy { it.year * 100 + it.month } +
             result.statements.associateBy { it.year * 100 + it.month }).values.sortedBy { it.year * 100 + it.month }
         val savings = if (result.savingsBalance != null || result.savingsTx.isNotEmpty() || result.savingsApy != null) {
@@ -111,12 +111,10 @@ class Repository(private val context: Context) {
             .sortedByDescending { it.epochMillis }
     }
 
-    suspend fun resetToDemo() = save(DemoData.generate())
-
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         file.delete()
         _captures.value = emptyList()
-        _data.value = DemoData.generate()
+        _data.value = CardData()
     }
 
     fun capturesAsJson(): String = JSONArray().apply {

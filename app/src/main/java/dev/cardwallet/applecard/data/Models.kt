@@ -176,10 +176,10 @@ data class AccountSummary(
     }
 }
 
-enum class DataSource(val label: String) { DEMO("Sample data"), CSV("Imported CSV"), LIVE("card.apple.com") }
+enum class DataSource(val label: String) { NONE("Not connected"), CSV("Imported CSV"), LIVE("card.apple.com") }
 
 data class CardData(
-    val source: DataSource = DataSource.DEMO,
+    val source: DataSource = DataSource.NONE,
     val summary: AccountSummary = AccountSummary(),
     val transactions: List<Transaction> = emptyList(),
     val statements: List<Statement> = emptyList(),
@@ -200,7 +200,7 @@ data class CardData(
             val tx = o.optJSONArray("tx") ?: JSONArray()
             val st = o.optJSONArray("st") ?: JSONArray()
             return CardData(
-                source = runCatching { DataSource.valueOf(o.getString("source")) }.getOrDefault(DataSource.DEMO),
+                source = runCatching { DataSource.valueOf(o.getString("source")) }.getOrDefault(DataSource.NONE),
                 summary = o.optJSONObject("summary")?.let { AccountSummary.fromJson(it) } ?: AccountSummary(),
                 transactions = (0 until tx.length()).map { Transaction.fromJson(tx.getJSONObject(it)) },
                 statements = (0 until st.length()).map { Statement.fromJson(st.getJSONObject(it)) },
