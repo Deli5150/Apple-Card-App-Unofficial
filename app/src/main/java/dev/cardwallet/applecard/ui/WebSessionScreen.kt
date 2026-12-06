@@ -126,6 +126,7 @@ fun createCardWebView(
     path: String,
     background: Boolean = false,
     payAmount: Double? = null,
+    light: Boolean = false,
     onEvent: (WebEvent) -> Unit,
     onProgress: (Int) -> Unit = {},
     onNavigated: (WebView) -> Unit = {},
@@ -134,7 +135,7 @@ fun createCardWebView(
     val script = c.assets.open("capture.js").bufferedReader().use { it.readText() }
     // Every visit gets its own report, so it always describes the latest attempt — even one that
     // stops at Apple's sign-in page before any syncing happens.
-    vm.repo.startReport(if (background) "in background" else "on screen")
+    vm.repo.startReport(if (background) "live sync" else if (payAmount != null) "payment" else "on screen")
     var signInNoted = false
     return WebView(c).apply {
         // Must fill its space: with Compose's default WRAP_CONTENT height, Android WebView gives the page a
@@ -179,6 +180,8 @@ fun createCardWebView(
                     "pay-error" -> { vm.repo.addReport("✗ Payment: " + o.optString("reason")); onEvent(WebEvent.PayError(o.optString("reason"))) }
                     "pay-unknown" -> onEvent(WebEvent.PayUnknown)
                     "pay-fill-failed" -> onEvent(WebEvent.PayFillFailed(o.optString("reason")))
+                    "refresh-failed" -> vm.repo.addReport("✗ Live refresh — " + o.optString("detail"))
+                    "session-ended" -> { vm.repo.addReport("✗ Apple ended the session (" + o.optString("detail") + ")"); onEvent(WebEvent.SignInShown) }
                     "signin-opened", "signin-shown" -> {
                         if (!signInNoted) {
                             signInNoted = true
@@ -203,6 +206,7 @@ fun createCardWebView(
                 val amt = String.format(java.util.Locale.US, "%.2f", payAmount)
                 WebViewCompat.addDocumentStartJavaScript(this, "window.__acPayAmount=" + JSONObject.quote(amt) + ";", setOf(CARD_ORIGIN))
             }
+            if (light) WebViewCompat.addDocumentStartJavaScript(this, "window.__acLight=true;", setOf(CARD_ORIGIN))
             if (path.isNotEmpty() && path !in SERVER_ROUTES) {
                 WebViewCompat.addDocumentStartJavaScript(this, "window.__acRoute=" + JSONObject.quote(path) + ";", setOf(CARD_ORIGIN))
             }
@@ -315,25 +319,49 @@ fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
 }
 
 /**
- * Invisible card.apple.com session that refreshes your data when the app opens, using the saved
- * session. If Apple asks you to sign in again it stops and the home screen offers a Sign In button.
+ * Live sync: an invisible card.apple.com page that stays open while the app is on screen, using the
+ * saved session. It reads everything when it opens, then re-checks your account every 30 seconds
+ * in place (no reload) and pulls recent transactions as soon as something changes. If Apple asks
+ * you to sign in again it stops and the home screen offers a Sign In button.
  */
 @Composable
-fun BackgroundSync(vm: AppViewModel) {
+fun LiveSync(vm: AppViewModel) {
     val ctx = LocalContext.current
     var webView by remember { mutableStateOf<WebView?>(null) }
-    LaunchedEffect(Unit) {
-        delay(120_000) // never keep it running for long
-        vm.endBackgroundSync(needsSignIn = false)
+    var ready by remember { mutableStateOf(false) }
+    val full = remember { vm.wantsFullSync() }
+    DisposableEffect(Unit) {
+        vm.backgroundSyncing.value = true
+        onDispose {
+            vm.backgroundSyncing.value = false
+            webView?.let { it.stopLoading(); it.destroy() }
+            CookieManager.getInstance().flush()
+        }
     }
-    DisposableEffect(Unit) { onDispose { webView?.let { it.stopLoading(); it.destroy() } } }
+    LaunchedEffect(Unit) {
+        delay(120_000) // the "Updating…" note never stays up for long
+        vm.backgroundSyncing.value = false
+    }
+    // Every 30 seconds, and right away when asked (after a payment, for example).
+    val requests = vm.refreshRequests.intValue
+    LaunchedEffect(ready, requests) {
+        if (!ready) return@LaunchedEffect
+        while (true) {
+            webView?.evaluateJavascript("window.__acRefresh && window.__acRefresh()", null)
+            delay(30_000)
+        }
+    }
     AndroidView(
         modifier = Modifier.size(1.dp).alpha(0f),
         factory = {
-            createCardWebView(ctx, vm, "", background = true, onEvent = { e ->
+            createCardWebView(ctx, vm, "", background = true, light = !full, onEvent = { e ->
                 when (e) {
-                    WebEvent.SignInShown -> vm.endBackgroundSync(needsSignIn = true)
-                    is WebEvent.Done -> vm.endBackgroundSync(needsSignIn = false)
+                    WebEvent.SignInShown -> { ready = false; vm.endBackgroundSync(needsSignIn = true) }
+                    is WebEvent.Done -> {
+                        if (full && !e.partial) vm.markFullSync()
+                        vm.endBackgroundSync(needsSignIn = false)
+                        ready = true
+                    }
                     else -> {}
                 }
             }).also { webView = it }

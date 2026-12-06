@@ -53,7 +53,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -126,7 +125,9 @@ fun PaymentFlowScreen(vm: AppViewModel, s: Screen.Payment) {
     Box(Modifier.fillMaxSize().background(Wallet.Bg)) {
         // The card.apple.com page. It stays full size (the site lays itself out for the screen) and
         // is only shown when Apple needs you to sign in, or when you ask to see it.
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).alpha(if (webVisible) 1f else 0f)) {
+        // Never made transparent: Android stops drawing a fully transparent page, and card.apple.com's
+        // panels wait for their animations, so the payment would stall. The app's screen covers it instead.
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                     Text(if (step == PayStep.SignIn) "Sign In to Pay $amountText" else "card.apple.com", style = Wallet.Headline)
@@ -175,12 +176,14 @@ fun PaymentFlowScreen(vm: AppViewModel, s: Screen.Payment) {
                             Icons.Default.PriorityHigh, Wallet.Red, if (st.sent) "Payment Not Sent" else "Couldn't Start the Payment", st.reason,
                             primary = "Close" to { vm.back() },
                             secondary = "Open card.apple.com" to { showWeb = true },
+                            tertiary = "Copy Sync Report" to { copyReport(ctx, vm) },
                         )
                         PayStep.Unknown -> Outcome(
                             Icons.Default.QuestionMark, Wallet.Orange, "Waiting on Apple",
                             "Apple hasn't confirmed the payment yet. Check your card activity before trying again so you don't pay twice.",
                             primary = "Close" to { vm.home(); vm.maybeBackgroundSync(force = true) },
                             secondary = "Open card.apple.com" to { showWeb = true },
+                            tertiary = "Copy Sync Report" to { copyReport(ctx, vm) },
                         )
                     }
                 }
@@ -280,6 +283,7 @@ private fun ReviewPage(r: PaymentReview, amountText: String, onPay: () -> Unit, 
 private fun Outcome(
     icon: ImageVector, tint: Color, title: String, body: String,
     primary: Pair<String, () -> Unit>, secondary: Pair<String, () -> Unit>? = null,
+    tertiary: Pair<String, () -> Unit>? = null,
 ) = Sheet {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().padding(horizontal = 28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -301,6 +305,9 @@ private fun Outcome(
                 Spacer(Modifier.height(10.dp))
                 Text(secondary.first, color = Wallet.Blue, fontSize = 17.sp, modifier = Modifier.clickable(onClick = secondary.second).padding(8.dp))
             }
+            if (tertiary != null) {
+                Text(tertiary.first, color = Wallet.Secondary, fontSize = 15.sp, modifier = Modifier.clickable(onClick = tertiary.second).padding(8.dp))
+            }
         }
     }
 }
@@ -319,4 +326,10 @@ private fun confirmItsYou(ctx: Context, title: String, subtitle: String, onOk: (
     BiometricPrompt(act, ContextCompat.getMainExecutor(act), object : BiometricPrompt.AuthenticationCallback() {
         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = onOk()
     }).authenticate(BiometricPrompt.PromptInfo.Builder().setTitle(title).setSubtitle(subtitle).setAllowedAuthenticators(auth).build())
+}
+
+private fun copyReport(ctx: Context, vm: AppViewModel) {
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    cm.setPrimaryClip(android.content.ClipData.newPlainText("Apple Card sync report", vm.repo.report.value.joinToString("\n")))
+    vm.say("Sync report copied")
 }

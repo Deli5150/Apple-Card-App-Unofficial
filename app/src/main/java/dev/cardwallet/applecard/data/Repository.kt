@@ -31,12 +31,14 @@ class Repository(private val context: Context) {
     val report: StateFlow<List<String>> = _report.asStateFlow()
 
     /** Begins a fresh report for a new visit to card.apple.com ([where] = "on screen" / "in background"). */
+    /** Each visit starts a new section; the report keeps the last few hundred lines across visits. */
     fun startReport(where: String) {
-        _report.value = listOf("Sync attempt ${java.time.LocalDateTime.now().withNano(0)} · app ${dev.cardwallet.applecard.BuildConfig.VERSION_NAME} · $where")
+        val head = "── ${java.time.LocalDateTime.now().withNano(0)} · app ${dev.cardwallet.applecard.BuildConfig.VERSION_NAME} · $where"
+        _report.value = (_report.value + "" + head).takeLast(300).dropWhile { it.isEmpty() }
         runCatching { reportFile.writeText(_report.value.joinToString("\n")) }
     }
     fun addReport(line: String) {
-        _report.value = _report.value + line
+        _report.value = (_report.value + "${java.time.LocalTime.now().withNano(0)} $line").takeLast(300)
         runCatching { reportFile.writeText(_report.value.joinToString("\n")) }
     }
 

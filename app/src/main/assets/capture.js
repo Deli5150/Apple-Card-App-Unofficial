@@ -188,6 +188,12 @@
     var start = day(state.minimumDate) || day(state.createdDate) || new Date(2019, 7, 1, 12);
     var opened = day(state.createdDate);
     if (opened && opened > start) start = opened;
+    // Quick refreshes only re-read the last ~2.5 months; the app keeps everything older.
+    var light = !!window.__acLight;
+    if (light) {
+      var recent = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 75, 12);
+      if (recent > start) start = recent;
+    }
     var ranges = [];
     var cur = new Date(start.getFullYear(), start.getMonth(), start.getDate(), 12);
     while (cur <= today) {
@@ -239,7 +245,7 @@
         });
       });
     }, Promise.resolve()).then(function () {
-      if (header) send({ kind: 'csv-sync', complete: failed === 0, body: [header].concat(rows).join('\n') });
+      if (header) send({ kind: 'csv-sync', complete: failed === 0 && !light, body: [header].concat(rows).join('\n') });
       else log('Transactions', false, 'export returned nothing for ' + ranges.length + ' year range(s), starting ' + start.toDateString());
       return { years: ranges.length, failed: failed };
     });
@@ -282,14 +288,14 @@
     payStarted = true;
     var tries = 0, openedMore = false;
     var timer = setInterval(function () {
-      if (++tries > 80) { clearInterval(timer); send({ kind: 'pay-fill-failed', reason: 'payment form not found' }); return; } // ~20s
+      if (++tries > 80) { clearInterval(timer); log('Payment', false, 'payment form not found; page says: ' + txt(document.querySelector('main')).slice(0, 160)); send({ kind: 'pay-fill-failed', reason: 'payment form not found' }); return; } // ~20s
       var form = document.querySelector('form.one-time-payment');
       var input = form && form.querySelector('input.currency-input-primary');
       if (!input) {
         // Nothing due right now (paid, scheduled or processing): the form sits behind "Pay More" / "Pay Early".
         if (!openedMore) {
           var more = findButton(/^\s*(Pay More|Pay Early)\s*$/i);
-          if (more) { openedMore = true; more.click(); tries = Math.min(tries, 40); return; }
+          if (more) { openedMore = true; log('Payment', true, 'pressed ' + txt(more)); more.click(); tries = Math.min(tries, 40); return; }
         }
         if (tries > 24 && !openedMore && document.querySelector('main') && /No Balance|You have no balance/i.test(document.querySelector('main').innerText || '')) {
           clearInterval(timer); send({ kind: 'pay-fill-failed', reason: 'there\u2019s no balance to pay' }); return;
@@ -297,6 +303,7 @@
         return;
       }
       clearInterval(timer);
+      log('Payment', true, 'amount box found');
       try {
         input.focus();
         var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
@@ -311,15 +318,17 @@
         var inner = btn && (btn.querySelector('button') || btn);
         var disabled = !btn || btn.hasAttribute('disabled') || btn.getAttribute('aria-disabled') === 'true' || (inner && inner.disabled);
         if (disabled) { send({ kind: 'pay-fill-failed', reason: 'Apple didn\u2019t accept $' + amount }); return; }
+        log('Payment', true, 'amount accepted; opening Apple\u2019s confirmation');
         btn.click();
         var waits = 0;
         var w = setInterval(function () {
           if (document.querySelector('.confirm-and-authorize-layout')) {
             clearInterval(w);
+            log('Payment', true, 'confirmation screen open');
             // Let the dialog finish rendering (bank name loads with it), then hand its details to the app.
             setTimeout(function () { send(Object.assign({ kind: 'pay-ready', amount: amount }, readConfirmation())); }, 400);
           }
-          else if (++waits > 40) { clearInterval(w); send({ kind: 'pay-fill-failed', reason: 'confirmation screen didn\u2019t open' }); }
+          else if (++waits > 40) { clearInterval(w); log('Payment', false, 'confirmation screen didn\u2019t open'); send({ kind: 'pay-fill-failed', reason: 'confirmation screen didn\u2019t open' }); }
         }, 250);
       }, 700);
     }, 250);
@@ -374,6 +383,7 @@
     for (var i = 0; i < btns.length; i++) if (/^Pay\b/i.test(txt(btns[i]))) { pay = btns[i]; break; }
     if (!pay || pay.getAttribute('aria-disabled') === 'true') { send({ kind: 'pay-error', reason: 'Apple\u2019s Pay Now button isn\u2019t available. Nothing was paid.' }); return 'no-button'; }
     paySent = true;
+    log('Payment', true, 'you approved; pressing Apple\u2019s ' + txt(pay));
     var live = document.getElementById('cw-aria-live-region');
     var liveBefore = live ? txt(live) : '';
     pay.click();
@@ -387,9 +397,43 @@
       var err = document.querySelector('.error-alert-pane, [role=alertdialog]');
       if (err && txt(err)) { clearInterval(watch); send({ kind: 'pay-error', reason: txt(err).replace(/\s*(OK|Try Again)$/i, '') }); return; }
       if (payApi && !payApi.ok && ticks > 8) { clearInterval(watch); send({ kind: 'pay-error', reason: 'Apple couldn\u2019t schedule the payment (error ' + payApi.status + ').' }); return; }
-      if (ticks > 240) { clearInterval(watch); send({ kind: 'pay-unknown' }); } // ~60s
+      if (ticks > 240) { clearInterval(watch); log('Payment', false, 'no answer from Apple after 60s; page says: ' + txt(document.querySelector('.ac-modal-pane, main')).slice(0, 200)); send({ kind: 'pay-unknown' }); } // ~60s
     }, 250);
     return 'sent';
+  };
+
+  // ---- live refresh ------------------------------------------------------------------------
+  // The app keeps this page open (out of sight) while you use it and calls this every ~30 seconds.
+  // It re-reads your account in place (no page reload) and, when anything changed — or every few
+  // minutes anyway — your recent transactions.
+  var lastSig = null, refreshing = false, refreshCount = 0;
+  window.__acRefresh = function () {
+    if (refreshing || state.syncing || !state.accountId || window.__acPayAmount) return 'busy';
+    refreshing = true;
+    refreshCount++;
+    var id = state.accountId;
+    var changed = false;
+    api('users/accounts/' + id).then(function (acct) {
+      var d = (acct && acct.accountDetails) || {};
+      var sig = JSON.stringify([d.currentBalance, d.adjustedBalance, d.pendingPurchases, d.availableCredit, d.remainingBalanceDue, d.paymentsAndCredits, d.purchases, d.installmentBalance]);
+      changed = lastSig !== null && sig !== lastSig;
+      lastSig = sig;
+      return api('users/accounts/' + id + '/payments').catch(function () {});
+    }).then(function () {
+      if (changed || refreshCount % 6 === 0) {
+        window.__acLight = true;
+        return exportAll(id).catch(function () {});
+      }
+    }).then(function () {
+      refreshing = false;
+      send({ kind: 'refresh-done', changed: changed });
+    }, function (e) {
+      refreshing = false;
+      var m = String(e && e.message || e);
+      if (/HTTP (401|403)/.test(m)) send({ kind: 'session-ended', detail: m });
+      else send({ kind: 'refresh-failed', detail: m });
+    });
+    return 'started';
   };
 
   function maybeStartSync() {

@@ -49,28 +49,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val stack = mutableStateListOf<Screen>(Screen.Home)
     val toast = mutableStateOf<String?>(null)
 
-    /** A hidden card.apple.com session is refreshing data right now. */
+    /** The first refresh after opening the app is running (the home screen says "Updating…"). */
     val backgroundSyncing = mutableStateOf(false)
     /** Apple ended the saved session; the home screen asks you to sign in again. */
     val needsSignIn = mutableStateOf(false)
+    /** The app is on screen. Live sync only runs then. */
+    val foreground = mutableStateOf(false)
+    /** Bumped to ask the live session for an immediate refresh. */
+    val refreshRequests = androidx.compose.runtime.mutableIntStateOf(0)
+
+    private val syncPrefs = app.getSharedPreferences("live_sync", android.content.Context.MODE_PRIVATE)
+    /** Full history re-read at most twice a day; otherwise only recent activity is refreshed. */
+    fun wantsFullSync(): Boolean = System.currentTimeMillis() - syncPrefs.getLong("last_full", 0) > 12 * 3_600_000L
+    fun markFullSync() = syncPrefs.edit().putLong("last_full", System.currentTimeMillis()).apply()
 
     init {
         viewModelScope.launch {
             repo.load(); loaded.value = true
-            maybeBackgroundSync()
         }
     }
 
-    /** Refresh quietly when the app opens, if you've signed in before and the data is over 10 minutes old. */
-    fun maybeBackgroundSync(force: Boolean = false) {
-        val d = repo.data.value
-        if (d.source != dev.cardwallet.applecard.data.DataSource.LIVE || backgroundSyncing.value) return
-        val age = System.currentTimeMillis() - (d.lastSyncEpoch ?: 0)
-        if (force || age > 10 * 60_000) backgroundSyncing.value = true
-    }
+    /** Live sync runs while the app is open, you've signed in before and no other card.apple.com page is open. */
+    val liveSyncActive: Boolean
+        get() = loaded.value && foreground.value && !needsSignIn.value &&
+            repo.data.value.source == dev.cardwallet.applecard.data.DataSource.LIVE &&
+            current !is Screen.Web && current !is Screen.Payment
+
+    /** Ask for fresh numbers right away (after a payment, pull to refresh…). */
+    fun maybeBackgroundSync(@Suppress("UNUSED_PARAMETER") force: Boolean = false) { refreshRequests.intValue++ }
 
     fun endBackgroundSync(needsSignIn: Boolean) {
-        if (!backgroundSyncing.value) return
         backgroundSyncing.value = false
         if (needsSignIn) this.needsSignIn.value = true
     }
