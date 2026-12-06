@@ -78,6 +78,7 @@ fun UpdateSheetHost() {
     val ctx = LocalContext.current
     val state by Updater.state.collectAsState()
     val open by Updater.sheetOpen.collectAsState()
+    val welcome by Welcome.showing.collectAsState()
 
     val available = (state as? UpdateState.Available)?.release
     LaunchedEffect(available?.version) {
@@ -91,7 +92,7 @@ fun UpdateSheetHost() {
         is UpdateState.Failed -> s.release
         else -> null
     }
-    if (!open || release == null) return
+    if (!open || release == null || welcome == true) return // after the welcome sheet
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val busy = state is UpdateState.Downloading || state is UpdateState.Installing

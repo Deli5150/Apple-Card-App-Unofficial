@@ -115,6 +115,7 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit) {
     val depth = vm.stack.size
     val screen = vm.current
     if (vm.liveSyncActive) dev.cardwallet.applecard.ui.LiveSync(vm)
+    dev.cardwallet.applecard.ui.WelcomeSheetHost()
     dev.cardwallet.applecard.ui.UpdateSheetHost()
     // While the app stays open, keep looking for new releases so the Update button shows up on its own.
     if (vm.foreground.value) LaunchedEffect(Unit) {
