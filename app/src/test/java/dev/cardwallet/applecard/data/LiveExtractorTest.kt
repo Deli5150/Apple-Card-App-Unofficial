@@ -18,11 +18,12 @@ class LiveExtractorTest {
         val body = """{"accountId":"A1","lastUpdatedDate":"2026-12-05T10:00:00Z","productTimeZone":"America/New_York","status":"active",
           "paymentSummary":{"autoPay":false},
           "accountDetails":{"createdDate":"2019-08-20","paymentDueDate":"2027-01-31","purchaseAPR":"0.2624","creditLimit":"15500.00",
-          "availableCredit":"13635.68","currentBalance":"219.73","remainingBalanceDue":"0.00","remainingMinDue":"0.00","currencyCode":"USD",
+          "availableCredit":"13635.68","currentBalance":"1833.38","adjustedBalance":"188.79","remainingBalanceDue":"0.00","remainingMinDue":"0.00","currencyCode":"USD",
           "purchases":"280.72","pendingPurchases":"30.94","balanceStatus":"current","installmentBalance":"1644.59","rewardsBalance":"0.00",
           "requiresDebtCollectionNotices":false,"cyclesPastDue":0,"paymentsAndCredits":"250.28","remainingMinimumPaymentExcludedFromInterestCalculation":"0"}}"""
         val r = LiveExtractor.extract(api + "users/accounts/A1", body)!!
         val s = r.summary
+        // Wallet: Card Balance $219.73 = adjustedBalance + pending; Total $1,864.32 = currentBalance + pending
         assertEquals(219.73, s.cardBalance!!, 0.001)
         assertEquals(13635.68, s.availableCredit!!, 0.001)
         assertEquals(15500.0, s.creditLimit!!, 0.001)
@@ -33,6 +34,44 @@ class LiveExtractorTest {
         assertEquals(250.28, s.cyclePaymentsAndCredits!!, 0.001)
         assertEquals(LocalDate.of(2027, 1, 31), day(s.paymentDueEpoch))
         assertEquals(false, s.autoPay)
+    }
+
+    @Test fun cardBalanceFallsBackToCurrentWhenNoAdjusted() {
+        val body = """{"accountId":"A1","accountDetails":{"currentBalance":"100.00","pendingPurchases":"5.00","availableCredit":"1","creditLimit":"2"}}"""
+        assertEquals(105.0, LiveExtractor.extract(api + "users/accounts/A1", body)!!.summary.cardBalance!!, 0.001)
+    }
+
+    @Test fun installmentPlans() {
+        val body = """{"accountId":"A1","accountDetails":{"currentBalance":"1","adjustedBalance":"1"},"installmentPlans":[
+          {"transactionReferenceIdentifier":"T1","identifier":"P1","state":"active","lastUpdated":"x","apr":"0","duration":12,"currencyCode":"USD",
+           "totalAmount":"599.00","totalProduct":"599.00","totalInterest":"0",
+           "summary":{"startDate":"2026-04-04","originalEndDate":"2027-03-04","currentEndDate":"2027-03-04","currentBalance":"349.44",
+                      "currencyCode":"USD","minimumDue":"49.92","minimumDueDate":"2026-12-31","interestCharged":"0","paymentsToDateAmount":"249.56"},
+           "merchant":{"identifier":"m","name":"Apple Store","categoryCode":"5732","city":"","state":"","postalCode":"","country":"US"},
+           "product":{"identifier":"p","model":"Mac mini","upgradeEligible":false,"features":[],"icon":{"2x":"","3x":""},"splashImage":{"3x":""}},
+           "periodType":"monthly","lineItems":[],"rewards":[],
+           "payments":[{"identifier":"x1","currencyCode":"USD","originalAmountDue":"49.92","amountDue":"49.92","amountPaid":"49.92","dueDate":"2026-11-30","lineItems":[]},
+                       {"identifier":"x2","currencyCode":"USD","originalAmountDue":"49.92","amountDue":"49.92","amountPaid":"0.00","dueDate":"2026-12-31","lineItems":[]}]},
+          {"transactionReferenceIdentifier":"T2","identifier":"P2","state":"closed","lastUpdated":"x","apr":"0","duration":6,"currencyCode":"USD",
+           "totalAmount":"300.00","totalProduct":"300","totalInterest":"0","summary":{"startDate":"2025-01-01"},
+           "merchant":{"identifier":"m","name":"Apple Store","categoryCode":"","city":"","state":"","postalCode":"","country":""},
+           "product":{"identifier":"p","model":"AirPods Pro","upgradeEligible":false,"features":[],"icon":{"2x":"","3x":""},"splashImage":{"3x":""}},
+           "periodType":"monthly","lineItems":[],"rewards":[]}]}"""
+        val plans = LiveExtractor.extract(api + "users/accounts/A1", body)!!.installments!!
+        assertEquals(2, plans.size)
+        val mac = plans.first { it.name == "Mac mini" }
+        assertTrue(mac.active); assertEquals(349.44, mac.remaining!!, 0.001); assertEquals(49.92, mac.monthly!!, 0.001)
+        assertEquals(12, mac.months); assertEquals(LocalDate.of(2026, 12, 31), day(mac.nextDueEpoch))
+        assertTrue(!plans.first { it.name == "AirPods Pro" }.active)
+    }
+
+    @Test fun csvVariants() {
+        // date with time, separate debit/credit columns, a title line above the header
+        val csv = "Apple Card Transactions\nDate,Description,Debit,Credit\n12/05/2026 10:31 AM,Coffee,4.50,\n12/04/2026 09:00 AM,Payment,,100.00\n"
+        val tx = CsvImporter.parse(csv)
+        assertEquals(2, tx.size)
+        assertEquals(4.50, tx.first { it.merchant == "Coffee" }.amount, 0.001)
+        assertEquals(-100.0, tx.first { it.merchant == "Payment" }.amount, 0.001)
     }
 
     @Test fun accountListGivesFirstName() {

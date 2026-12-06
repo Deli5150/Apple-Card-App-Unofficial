@@ -63,6 +63,12 @@ class Analytics(val data: CardData, private val settings: Repository.Settings, p
         ?: tx.filter { it.amount > 0 && !it.date.isBefore(cycleStart) }.sumOf { it.amount }
     val paymentsAndCredits: Double = sm.cyclePaymentsAndCredits?.let { kotlin.math.abs(it) }
         ?: -tx.filter { it.amount < 0 && !it.date.isBefore(cycleStart) }.sumOf { it.amount }
+    /** Spending colours for the card: this statement cycle, or the last 30 days if the cycle is still empty. */
+    val cycleCategories: Map<Category, Double> = tx.filter { it.isSpend && !it.date.isBefore(cycleStart) }
+        .ifEmpty { tx.filter { it.isSpend && !it.date.isBefore(today.minusDays(30)) } }
+        .groupBy { it.category }.mapValues { (_, l) -> l.sumOf { it.amount } }
+    val paidOff: Boolean = cardBalance <= 0.005
+
     val remainingStatement: Double = sm.remainingStatementBalance ?: max(0.0, previousMonthBalance - paymentsAndCredits)
 
     private val statementRewardsThisYear = data.statements.filter { it.year == today.year && it.rewardsEarned != null }

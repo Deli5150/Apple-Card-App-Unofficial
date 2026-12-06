@@ -16,22 +16,32 @@ object CsvImporter {
     fun parse(text: String): List<Transaction> {
         val rows = parseRows(text.removePrefix("﻿")).filter { r -> r.any { it.isNotBlank() } }
         if (rows.isEmpty()) throw CsvFormatException("The file is empty.")
-        val header = rows.first().map { it.trim().lowercase() }
-        fun col(vararg names: String) = header.indexOfFirst { h -> names.any { h.startsWith(it) } }
-        val iDate = col("transaction date", "date")
-        val iClear = col("clearing date")
-        val iDesc = col("description")
-        val iMerchant = col("merchant")
+        // Find the header row (skip any title lines above it).
+        val headerIdx = rows.indexOfFirst { r -> r.any { it.contains("date", true) } && r.any { it.contains("amount", true) || it.contains("debit", true) } }
+            .coerceAtLeast(0)
+        val header = rows[headerIdx].map { it.trim().trim('"').lowercase() }
+        fun col(vararg names: String) = names.firstNotNullOfOrNull { n -> header.indexOfFirst { it == n }.takeIf { it >= 0 } }
+            ?: names.firstNotNullOfOrNull { n -> header.indexOfFirst { it.startsWith(n) }.takeIf { it >= 0 } } ?: -1
+        val iDate = col("transaction date", "date", "posted date", "post date").let { if (it >= 0) it else header.indexOfFirst { h -> "date" in h && "clearing" !in h } }
+        val iClear = col("clearing date", "posting date", "posted date").takeIf { it != iDate } ?: -1
+        val iDesc = col("description", "details", "memo")
+        val iMerchant = col("merchant", "payee", "name")
         val iCat = col("category")
-        val iType = col("type")
-        val iAmount = col("amount")
-        if (iDate < 0 || iAmount < 0) {
-            throw CsvFormatException("This doesn't look like an Apple Card export (no Transaction Date / Amount columns).")
+        val iType = col("type", "transaction type")
+        val iAmount = col("amount (usd)", "amount")
+        val iDebit = col("debit")
+        val iCredit = col("credit")
+        if (iDate < 0 || (iAmount < 0 && iDebit < 0)) {
+            throw CsvFormatException("This doesn't look like an Apple Card export (columns: ${header.joinToString()}).")
         }
-        return rows.drop(1).mapIndexedNotNull { idx, r ->
+        return rows.drop(headerIdx + 1).mapIndexedNotNull { idx, r ->
             fun at(i: Int) = if (i in r.indices) r[i].trim() else ""
             val date = parseDate(at(iDate)) ?: parseDate(at(iClear)) ?: return@mapIndexedNotNull null
-            val amount = parseMoney(at(iAmount)) ?: return@mapIndexedNotNull null
+            val amount = (if (iAmount >= 0) parseMoney(at(iAmount)) else null)
+                ?: run { // separate Debit / Credit columns
+                    val d = parseMoney(at(iDebit)); val c = parseMoney(at(iCredit))
+                    if (d == null && c == null) null else (d?.let { kotlin.math.abs(it) } ?: 0.0) - (c?.let { kotlin.math.abs(it) } ?: 0.0)
+                } ?: return@mapIndexedNotNull null
             val rawType = at(iType).lowercase()
             val merchant = at(iMerchant).ifEmpty { at(iDesc) }.ifEmpty { "Unknown" }
             val type = when {
@@ -77,7 +87,9 @@ object CsvImporter {
 
     fun parseDate(s: String): LocalDate? {
         if (s.isBlank()) return null
-        for (f in dateFormats) runCatching { return LocalDate.parse(s.trim(), f) }
+        // "12/05/2026", "2026-12-05", "12/05/2026 10:31 AM", "2026-12-05T10:31:00Z"
+        val d = s.trim().trim('"').split(' ', 'T').first()
+        for (f in dateFormats) runCatching { return LocalDate.parse(d, f) }
         return null
     }
 

@@ -40,9 +40,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val stack = mutableStateListOf<Screen>(Screen.Home)
     val toast = mutableStateOf<String?>(null)
 
+    /** A hidden card.apple.com session is refreshing data right now. */
+    val backgroundSyncing = mutableStateOf(false)
+    /** Apple ended the saved session; the home screen asks you to sign in again. */
+    val needsSignIn = mutableStateOf(false)
+
     init {
-        viewModelScope.launch { repo.load(); loaded.value = true }
+        viewModelScope.launch {
+            repo.load(); loaded.value = true
+            maybeBackgroundSync()
+        }
     }
+
+    /** Refresh quietly when the app opens, if you've signed in before and the data is over 10 minutes old. */
+    fun maybeBackgroundSync(force: Boolean = false) {
+        val d = repo.data.value
+        if (d.source != dev.cardwallet.applecard.data.DataSource.LIVE || backgroundSyncing.value) return
+        val age = System.currentTimeMillis() - (d.lastSyncEpoch ?: 0)
+        if (force || age > 10 * 60_000) backgroundSyncing.value = true
+    }
+
+    fun endBackgroundSync(needsSignIn: Boolean) {
+        if (!backgroundSyncing.value) return
+        backgroundSyncing.value = false
+        if (needsSignIn) this.needsSignIn.value = true
+    }
+
+    fun markSynced() { needsSignIn.value = false }
 
     val current: Screen get() = stack.last()
 
@@ -51,6 +75,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun home() { while (stack.size > 1) stack.removeAt(stack.lastIndex) }
 
     fun say(msg: String) { toast.value = msg }
+
+    /** From the app's own sync: report the outcome in the sync report instead of a toast. */
+    fun importSyncedCsv(text: String, complete: Boolean) = viewModelScope.launch {
+        runCatching { repo.importCsv(text, fullHistory = complete) }
+            .onSuccess { repo.addReport("✓ Read $it transactions from the export" + if (!complete) " (partial; older entries kept)" else "") }
+            .onFailure { repo.addReport("✗ Couldn't read the export: ${it.message}") }
+    }
 
     fun importCsv(text: String, fullHistory: Boolean = false) = viewModelScope.launch {
         runCatching { repo.importCsv(text, fullHistory) }

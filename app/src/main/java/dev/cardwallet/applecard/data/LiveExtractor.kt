@@ -37,6 +37,8 @@ object LiveExtractor {
         val savingsApy: Double? = null,
         val savingsHistory: List<Pair<Long, Double>> = emptyList(),
         val savingsTx: List<SavingsTx> = emptyList(),
+        /** null = this response doesn't describe installments; empty = account has none. */
+        val installments: List<InstallmentPlan>? = null,
     )
 
     private const val PREFIX = "/ccs/v1/web/"
@@ -63,15 +65,20 @@ object LiveExtractor {
 
     private fun creditAccount(o: JSONObject): Result? {
         val d = o.optJSONObject("accountDetails") ?: return null
+        // Same definitions card.apple.com's Balance Details uses:
+        //   Card Balance  = adjustedBalance (falls back to currentBalance) + pendingPurchases
+        //   Total Balance = currentBalance + pendingPurchases   (installments are already inside it)
+        val pending = money(d, "pendingPurchases") ?: 0.0
         val current = money(d, "currentBalance")
+        val adjusted = money(d, "adjustedBalance") ?: current
         val installment = money(d, "installmentBalance")
-        return Result(summary = AccountSummary(
-            cardBalance = current,
+        return Result(installments = installmentPlans(o.optJSONArray("installmentPlans")), summary = AccountSummary(
+            cardBalance = adjusted?.let { it + pending },
             availableCredit = money(d, "availableCredit"),
             creditLimit = money(d, "creditLimit"),
             remainingStatementBalance = money(d, "remainingBalanceDue"),
             installmentBalance = installment ?: 0.0,
-            totalBalance = current?.let { it + (installment ?: 0.0) },
+            totalBalance = current?.let { it + pending },
             minimumPayment = money(d, "remainingMinDue"),
             paymentDueEpoch = d.optString("paymentDueDate").takeIf { it.isNotBlank() }?.let { parseDate(it) },
             cyclePurchases = money(d, "purchases"),
@@ -80,6 +87,34 @@ object LiveExtractor {
             rewardsBalance = money(d, "rewardsBalance"),
             autoPay = o.optJSONObject("paymentSummary")?.takeIf { it.has("autoPay") }?.optBoolean("autoPay"),
         ))
+    }
+
+    private fun installmentPlans(arr: JSONArray?): List<InstallmentPlan> {
+        if (arr == null) return emptyList()
+        return objects(arr).mapNotNull { p ->
+            val total = money(p, "totalAmount") ?: return@mapNotNull null
+            val summary = p.optJSONObject("summary")
+            val product = p.optJSONObject("product")
+            val merchant = p.optJSONObject("merchant")?.optString("name")?.takeIf { it.isNotBlank() }
+            val nextDue = p.optJSONArray("payments")?.let { pays ->
+                objects(pays).filter { (money(it, "amountDue") ?: 0.0) > (money(it, "amountPaid") ?: 0.0) }
+                    .mapNotNull { parseDate(it.optString("dueDate")) }.minOrNull()
+            } ?: summary?.optString("minimumDueDate")?.let { parseDate(it) }
+            InstallmentPlan(
+                id = p.optString("identifier").ifEmpty { p.optString("transactionReferenceIdentifier") },
+                name = product?.optString("model")?.takeIf { it.isNotBlank() } ?: merchant ?: "Installment",
+                merchant = merchant,
+                state = p.optString("state"),
+                total = total,
+                remaining = summary?.let { money(it, "currentBalance") },
+                monthly = summary?.let { money(it, "minimumDue") },
+                paidToDate = summary?.let { money(it, "paymentsToDateAmount") },
+                months = if (p.has("duration")) p.optInt("duration") else null,
+                startEpoch = summary?.optString("startDate")?.takeIf { it.isNotBlank() }?.let { parseDate(it) },
+                endEpoch = summary?.let { (it.optString("currentEndDate").ifBlank { it.optString("originalEndDate") }) }?.takeIf { it.isNotBlank() }?.let { parseDate(it) },
+                nextDueEpoch = nextDue,
+            )
+        }
     }
 
     private fun creditStatements(o: JSONObject): Result? {

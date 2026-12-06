@@ -95,13 +95,14 @@ fun AccountScreen(vm: AppViewModel) {
             FootnoteText("Your card data is stored only in this app's private storage and is excluded from backups. Screenshots are blocked.",
                 Modifier.padding(top = 6.dp))
         }
+        item { SyncReportSection(vm) }
         item { UpdateSection() }
         item { SectionHeader("Advanced") }
         item {
             GroupCard {
                 ListRow("Data Inspector", "See what was received from card.apple.com", onClick = { vm.go(Screen.Inspector) })
                 ListRow("Sign Out of card.apple.com", titleColor = Wallet.Red, showChevron = false,
-                    onClick = { signOutWeb { vm.say("Signed out of card.apple.com") } })
+                    onClick = { signOutWeb(vm) { vm.say("Signed out of card.apple.com") } })
                 ListRow("Remove All Data From This Device", titleColor = Wallet.Red, showChevron = false, divider = false, onClick = { confirmClear = true })
             }
         }
@@ -134,9 +135,35 @@ fun AccountScreen(vm: AppViewModel) {
         onDismissRequest = { confirmClear = false }, containerColor = Wallet.Surface2,
         title = { Text("Remove all data?", color = Wallet.Text) },
         text = { Text("Synced and imported transactions are deleted from this device and you're signed out of card.apple.com. Your actual account isn't affected.", color = Wallet.Secondary) },
-        confirmButton = { TextButton({ confirmClear = false; signOutWeb {}; vm.clearAll() }) { Text("Remove", color = Wallet.Red) } },
+        confirmButton = { TextButton({ confirmClear = false; signOutWeb(vm) {}; vm.clearAll() }) { Text("Remove", color = Wallet.Red) } },
         dismissButton = { TextButton({ confirmClear = false }) { Text("Cancel") } },
     )
+}
+
+/** The last sync's step-by-step result, with a Copy button so it can be shared for troubleshooting. */
+@Composable
+fun SyncReportSection(vm: AppViewModel) {
+    val report by vm.repo.report.collectAsState()
+    var expanded by remember { mutableStateOf(false) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    SectionHeader("Sync Report")
+    GroupCard {
+        if (report.isEmpty()) {
+            ListRow("No sync yet", "Sign in to card.apple.com to sync your account.", showChevron = false, divider = false)
+        } else {
+            val problems = report.count { it.startsWith("✗") }
+            ListRow(
+                if (problems == 0) "Last sync succeeded" else "$problems problem${if (problems == 1) "" else "s"} in the last sync",
+                report.first(), titleColor = if (problems == 0) Wallet.Text else Wallet.Orange,
+                onClick = { expanded = !expanded },
+            )
+            if (expanded) Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                report.drop(1).forEach { Text(it, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = if (it.startsWith("✗")) Wallet.Orange else Wallet.Text) }
+            }
+            ListRow("Copy Report", "Contains step results and column names only, no amounts or merchants", titleColor = Wallet.Blue, showChevron = false, divider = false,
+                onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(report.joinToString("\n"))); vm.say("Sync report copied") })
+        }
+    }
 }
 
 @Composable

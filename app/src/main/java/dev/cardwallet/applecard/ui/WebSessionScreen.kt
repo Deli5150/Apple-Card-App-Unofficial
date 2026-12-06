@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -35,6 +36,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,7 +44,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -51,7 +55,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import dev.cardwallet.applecard.AppViewModel
+import dev.cardwallet.applecard.BuildConfig
 import dev.cardwallet.applecard.Screen
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 const val CARD_ORIGIN = "https://card.apple.com"
@@ -62,21 +68,118 @@ private fun allowedHost(host: String?): Boolean {
     return h == "apple.com" || h.endsWith(".apple.com") || h.endsWith(".cdn-apple.com") || h.endsWith(".icloud.com") || h.endsWith(".apple")
 }
 
+/** What the page script tells the UI. */
+sealed interface WebEvent {
+    data object SignInShown : WebEvent
+    data object SyncStarted : WebEvent
+    data class Progress(val step: String) : WebEvent
+    data class Done(val partial: Boolean) : WebEvent
+}
+
 /**
- * Signed-in card.apple.com session. You sign in on Apple's own page (password and two-factor
- * code go straight to Apple); while you browse, the page's account data is mirrored into the app.
- * Payments, autopay, statements and savings transfers are completed here, on Apple's site.
+ * Builds the card.apple.com WebView used both on screen and for quiet background refreshes.
+ * Data messages (account JSON, transaction export, session id, sync log) go straight to the
+ * view model; UI-relevant events are passed to [onEvent].
  */
 @SuppressLint("SetJavaScriptEnabled")
+fun createCardWebView(
+    c: Context,
+    vm: AppViewModel,
+    path: String,
+    onEvent: (WebEvent) -> Unit,
+    onProgress: (Int) -> Unit = {},
+    onNavigated: (WebView) -> Unit = {},
+): WebView {
+    if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
+    val script = c.assets.open("capture.js").bufferedReader().use { it.readText() }
+    return WebView(c).apply {
+        setBackgroundColor(android.graphics.Color.BLACK)
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.databaseEnabled = true
+        settings.setSupportMultipleWindows(false)
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        // Present as regular Chrome for Android (no "; wv" WebView marker).
+        settings.userAgentString = android.webkit.WebSettings.getDefaultUserAgent(c)
+            .replace("; wv)", ")").replace(Regex("""\s*Version/\d+(\.\d+)*"""), "")
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+        val listenerOk = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        val startScriptOk = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        if (listenerOk) {
+            WebViewCompat.addWebMessageListener(this, "AppleCardBridge", setOf(CARD_ORIGIN)) { _, message, origin, isMainFrame, _ ->
+                if (origin.toString().trimEnd('/') != CARD_ORIGIN || !isMainFrame) return@addWebMessageListener
+                val o = runCatching { JSONObject(message.data ?: return@addWebMessageListener) }.getOrNull() ?: return@addWebMessageListener
+                when (o.optString("kind")) {
+                    "json" -> vm.ingest(o.optString("url"), o.optString("body"))
+                    "session" -> o.optString("id").takeIf { it.isNotBlank() }?.let { vm.repo.webSessionId = it }
+                    "log" -> vm.repo.addReport((if (o.optBoolean("ok")) "✓ " else "✗ ") + o.optString("step") +
+                        o.optString("detail").takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty())
+                    "sync-start" -> { vm.repo.startReport(); onEvent(WebEvent.SyncStarted) }
+                    "sync-progress" -> onEvent(WebEvent.Progress(o.optString("step")))
+                    "csv-sync" -> vm.importSyncedCsv(o.optString("body"), o.optBoolean("complete"))
+                    "csv" -> vm.importCsv(o.optString("body"))
+                    "sync-done" -> {
+                        val partial = o.optInt("exportFailures") > 0 || (o.optJSONArray("errors")?.length() ?: 0) > 0
+                        vm.repo.addReport(if (partial) "Finished with problems" else "Finished")
+                        vm.markSynced()
+                        onEvent(WebEvent.Done(partial))
+                    }
+                    "signin-opened", "signin-shown" -> onEvent(WebEvent.SignInShown)
+                }
+            }
+        }
+        if (startScriptOk && listenerOk) {
+            // Restore the saved card.apple.com session before the site's own code runs.
+            vm.repo.webSessionId?.let { id ->
+                val restore = "(function(){try{if(!sessionStorage.getItem('sessionId'))sessionStorage.setItem('sessionId'," +
+                    JSONObject.quote(id) + ")}catch(e){}})();"
+                WebViewCompat.addDocumentStartJavaScript(this, restore, setOf(CARD_ORIGIN))
+            }
+            WebViewCompat.addDocumentStartJavaScript(this, script, setOf(CARD_ORIGIN))
+        }
+
+        webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val uri = request.url
+                if (uri.scheme == "https" && allowedHost(uri.host)) return false
+                runCatching { c.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                return true
+            }
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) = onNavigated(view)
+            override fun onPageFinished(view: WebView, url: String?) {
+                onNavigated(view)
+                CookieManager.getInstance().flush()
+                if (listenerOk && !startScriptOk && url?.startsWith(CARD_ORIGIN) == true) view.evaluateJavascript(script, null)
+            }
+        }
+        webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) = onProgress(newProgress)
+            override fun onConsoleMessage(m: android.webkit.ConsoleMessage): Boolean {
+                if (BuildConfig.DEBUG) android.util.Log.d("CardWeb", "${m.messageLevel()} ${m.sourceId()}:${m.lineNumber()} ${m.message()}")
+                return true
+            }
+        }
+        setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            if (url.startsWith("blob:") || url.startsWith("data:")) return@setDownloadListener
+            download(c, url, userAgent, contentDisposition, mimeType)
+        }
+        loadUrl(CARD_ORIGIN + path)
+    }
+}
+
+/**
+ * Signed-in card.apple.com session on screen. You sign in on Apple's own page (password and
+ * two-factor code go straight to Apple). Sign-in/sync visits return to the app by themselves.
+ */
 @Composable
 fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
-    val ctx = LocalContext.current
     var progress by remember { mutableIntStateOf(0) }
-    var captured by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("Connecting to card.apple.com…") }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
-    val script = remember { ctx.assets.open("capture.js").bufferedReader().use { it.readText() } }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -97,9 +200,9 @@ fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
             }
             CircleButton(Icons.Default.Refresh, "Reload") { webView?.reload() }
             Spacer(Modifier.width(8.dp))
-            Box(Modifier.clip(RoundedCornerShape(22.dp)).background(androidx.compose.ui.graphics.Color.White)
+            Box(Modifier.clip(RoundedCornerShape(22.dp)).background(Color.White)
                 .clickable { vm.back() }.padding(horizontal = 16.dp, vertical = 11.dp)) {
-                Text("Done", color = androidx.compose.ui.graphics.Color.Black, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text("Done", color = Color.Black, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             }
         }
         if (!s.hint.isNullOrBlank()) {
@@ -113,84 +216,54 @@ fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
         AndroidView(
             modifier = Modifier.fillMaxSize().imePadding(),
             factory = { c ->
-                if (dev.cardwallet.applecard.BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
-                WebView(c).apply {
-                    setBackgroundColor(android.graphics.Color.BLACK)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.databaseEnabled = true
-                    settings.setSupportMultipleWindows(false)
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    // Present as regular Chrome for Android. Pretending to be an iPhone makes Apple's sign-in
-                    // attempt iOS-only steps, and the "; wv" WebView marker can trigger "unsupported browser" paths.
-                    settings.userAgentString = android.webkit.WebSettings.getDefaultUserAgent(c)
-                        .replace("; wv)", ")").replace(Regex("""\s*Version/\d+(\.\d+)*"""), "")
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-
-                    val listenerOk = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
-                    if (listenerOk) {
-                        WebViewCompat.addWebMessageListener(this, "AppleCardBridge", setOf(CARD_ORIGIN)) { _, message, origin, isMainFrame, _ ->
-                            if (origin.toString().trimEnd('/') != CARD_ORIGIN || !isMainFrame) return@addWebMessageListener
-                            val o = runCatching { JSONObject(message.data ?: return@addWebMessageListener) }.getOrNull() ?: return@addWebMessageListener
-                            when (o.optString("kind")) {
-                                "json" -> { vm.ingest(o.optString("url"), o.optString("body")); captured++ }
-                                "sync-start" -> status = "Signed in · Syncing your account…"
-                                "sync-progress" -> status = "Syncing · ${o.optString("step")}"
-                                "csv-sync" -> vm.importCsv(o.optString("body"), fullHistory = o.optBoolean("complete"))
-                                "csv" -> { vm.importCsv(o.optString("body")); status = "Imported exported transactions" }
-                                "sync-done" -> {
-                                    val partial = o.optInt("exportFailures") > 0 || (o.optJSONArray("errors")?.length() ?: 0) > 0
-                                    status = if (partial) "Synced, with some gaps" else "Synced"
-                                    if (s.autoClose) {
-                                        vm.say(if (partial) "Synced. Some data couldn't be downloaded; try Sync again later." else "Your Apple Card is up to date")
-                                        vm.finishWebSession()
-                                    }
+                createCardWebView(c, vm, s.path,
+                    onEvent = { e ->
+                        when (e) {
+                            WebEvent.SignInShown -> status = "Sign in with your Apple Account"
+                            WebEvent.SyncStarted -> status = "Signed in · Syncing your account…"
+                            is WebEvent.Progress -> status = "Syncing · ${e.step}"
+                            is WebEvent.Done -> {
+                                status = if (e.partial) "Synced, with some gaps" else "Synced"
+                                if (s.autoClose) {
+                                    vm.say(if (e.partial) "Synced with some gaps. See Account Details → Sync Report." else "Your Apple Card is up to date")
+                                    vm.finishWebSession()
                                 }
-                                "ready" -> if (captured == 0) status = "Sign in to sync your account"
-                                "signin-opened", "signin-shown" -> if (captured == 0) status = "Sign in with your Apple Account"
                             }
                         }
-                    }
-                    if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) && listenerOk) {
-                        WebViewCompat.addDocumentStartJavaScript(this, script, setOf(CARD_ORIGIN))
-                    }
-
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                            val uri = request.url
-                            if (uri.scheme == "https" && allowedHost(uri.host)) return false
-                            runCatching { c.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                            return true
-                        }
-                        override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) { canGoBack = view.canGoBack() }
-                        override fun onPageFinished(view: WebView, url: String?) {
-                            canGoBack = view.canGoBack()
-                            // Fallback for old WebViews without document-start scripts.
-                            if (listenerOk && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
-                                url?.startsWith(CARD_ORIGIN) == true) view.evaluateJavascript(script, null)
-                        }
-                    }
-                    webChromeClient = object : android.webkit.WebChromeClient() {
-                        override fun onProgressChanged(view: WebView?, newProgress: Int) { progress = newProgress }
-                        override fun onConsoleMessage(m: android.webkit.ConsoleMessage): Boolean {
-                            if (dev.cardwallet.applecard.BuildConfig.DEBUG) android.util.Log.d("CardWeb", "${m.messageLevel()} ${m.sourceId()}:${m.lineNumber()} ${m.message()}")
-                            return true
-                        }
-                    }
-                    // Statement PDFs and other non-blob downloads go through the system download manager.
-                    setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-                        if (url.startsWith("blob:") || url.startsWith("data:")) return@setDownloadListener
-                        download(c, url, userAgent, contentDisposition, mimeType)
-                    }
-                    if (!listenerOk) status = "This device's WebView is too old to sync; you can still use the site."
-                    loadUrl(CARD_ORIGIN + s.path)
-                    webView = this
-                }
+                    },
+                    onProgress = { progress = it },
+                    onNavigated = { canGoBack = it.canGoBack() },
+                ).also { webView = it }
             },
         )
     }
+}
+
+/**
+ * Invisible card.apple.com session that refreshes your data when the app opens, using the saved
+ * session. If Apple asks you to sign in again it stops and the home screen offers a Sign In button.
+ */
+@Composable
+fun BackgroundSync(vm: AppViewModel) {
+    val ctx = LocalContext.current
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    LaunchedEffect(Unit) {
+        delay(120_000) // never keep it running for long
+        vm.endBackgroundSync(needsSignIn = false)
+    }
+    DisposableEffect(Unit) { onDispose { webView?.let { it.stopLoading(); it.destroy() } } }
+    AndroidView(
+        modifier = Modifier.size(1.dp).alpha(0f),
+        factory = {
+            createCardWebView(ctx, vm, "", onEvent = { e ->
+                when (e) {
+                    WebEvent.SignInShown -> vm.endBackgroundSync(needsSignIn = true)
+                    is WebEvent.Done -> vm.endBackgroundSync(needsSignIn = false)
+                    else -> {}
+                }
+            }).also { webView = it }
+        },
+    )
 }
 
 private fun download(c: Context, url: String, ua: String, cd: String?, mime: String?) {
@@ -207,8 +280,9 @@ private fun download(c: Context, url: String, ua: String, cd: String?, mime: Str
     }
 }
 
-/** Sign out of card.apple.com inside the app by clearing its cookies and web storage. */
-fun signOutWeb(onDone: () -> Unit) {
+/** Sign out of card.apple.com inside the app by clearing its cookies, web storage and saved session. */
+fun signOutWeb(vm: AppViewModel? = null, onDone: () -> Unit) {
+    vm?.repo?.webSessionId = null
     android.webkit.WebStorage.getInstance().deleteAllData()
     CookieManager.getInstance().removeAllCookies { CookieManager.getInstance().flush(); onDone() }
 }

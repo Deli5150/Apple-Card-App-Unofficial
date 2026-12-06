@@ -47,7 +47,14 @@
       return null;
     };
     ['X-Session-Id', 'X-Conversation-Id'].forEach(function (k) { var v = get(k); if (v) state.headers[k] = v; });
+    reportSession();
   }
+  var reportedSession = null;
+  function reportSession() {
+    var id = sessionId();
+    if (id && id !== reportedSession) { reportedSession = id; send({ kind: 'session', id: id }); }
+  }
+  function log(step, ok, detail) { send({ kind: 'log', step: step, ok: !!ok, detail: detail || '' }); }
 
   function learn(url, data) {
     var path = url.replace(/^https:\/\/servicing-api-card\.apple\.com\/ccs\/v1\/web\//, '').split('?')[0];
@@ -64,6 +71,7 @@
     } else if (/^savings\/users\/accounts\/?$/.test(path) && data && data.accounts) {
       state.savingsIds = data.accounts.map(function (x) { return (x.account || x).accountId; }).filter(Boolean);
     }
+    reportSession();
     maybeStartSync();
   }
 
@@ -117,12 +125,18 @@
   }
   function api(path, opts) {
     opts = opts || {};
-    var headers = { 'X-Request-Id': uuid(), 'X-Session-Id': sessionId() };
+    var headers = { 'X-Request-Id': uuid() };
+    if (sessionId()) headers['X-Session-Id'] = sessionId();
     if (state.headers['X-Conversation-Id']) headers['X-Conversation-Id'] = state.headers['X-Conversation-Id'];
     if (opts.body) headers['Content-Type'] = 'application/json';
     return origFetch.call(window, API + path, { method: opts.method || 'GET', headers: headers, credentials: 'include', body: opts.body })
       .then(function (res) {
-        if (!res.ok) throw new Error(path.split('/').slice(-1)[0] + ' HTTP ' + res.status);
+        if (!res.ok) {
+          return res.text().then(function (t) {
+            var code = ''; try { var j = JSON.parse(t); code = j.statusCode || j.errorCode || ''; } catch (e) {}
+            throw new Error('HTTP ' + res.status + (code ? ' (' + code + ')' : ''));
+          });
+        }
         return res.text();
       })
       .then(function (t) {
@@ -184,41 +198,47 @@
           method: 'POST',
           body: JSON.stringify({ fileFormat: 'csv', beginDate: stamp(r[0], false), endDate: stamp(r[1], true) }),
         }).then(function (res) {
-          if (!res || !res.transactionData) return;
+          if (!res || !res.transactionData) { log('Transactions ' + r[0].getFullYear(), false, 'no transactionData in response (keys: ' + Object.keys(res || {}).join(',') + ')'); return; }
           var lines = b64ToText(res.transactionData).replace(/\r/g, '').split('\n').filter(function (l) { return l.trim().length; });
           if (!lines.length) return;
           if (!header) header = lines[0];
           rows = rows.concat(lines.slice(1));
-        }).catch(function () { failed++; });
+          log('Transactions ' + r[0].getFullYear(), true, (lines.length - 1) + ' rows; columns: ' + lines[0]);
+        }).catch(function (e) { failed++; log('Transactions ' + r[0].getFullYear(), false, e && e.message); });
       });
     }, Promise.resolve()).then(function () {
       if (header) send({ kind: 'csv-sync', complete: failed === 0, body: [header].concat(rows).join('\n') });
+      else log('Transactions', false, 'export returned nothing for ' + ranges.length + ' year range(s), starting ' + start.toDateString());
       return { years: ranges.length, failed: failed };
     });
   }
 
   function maybeStartSync() {
-    if (state.syncing || state.synced || !state.accountId || !sessionId()) return;
+    if (state.syncing || state.synced || !state.accountId) return;
     state.syncing = true;
     var id = state.accountId;
     var errors = [];
-    var soft = function (p) { return p.catch(function (e) { errors.push(String(e && e.message || e)); }); };
+    var step = function (name, p) {
+      return p.then(function (r) { log(name, true); return r; })
+        .catch(function (e) { var m = String(e && e.message || e); errors.push(name + ': ' + m); log(name, false, m); });
+    };
     send({ kind: 'sync-start' });
     // Give the page a moment to finish its own start-up requests (they also feed the app).
     setTimeout(function () {
-      soft(api('users/accounts/' + id))
-        .then(function () { return soft(api('users/accounts/' + id + '/statements')); })
-        .then(function () { return soft(api('users/accounts/' + id + '/payments')); })
+      log('Session', !!sessionId(), sessionId() ? 'session header found' : 'no session header; using cookies');
+      step('Account', api('users/accounts/' + id))
+        .then(function () { return step('Statements', api('users/accounts/' + id + '/statements')); })
+        .then(function () { return step('Scheduled payments', api('users/accounts/' + id + '/payments')); })
         .then(function () {
-          return soft(api('savings/users/accounts/').then(function (list) {
+          return step('Savings', api('savings/users/accounts/').then(function (list) {
             var ids = ((list && list.accounts) || []).map(function (x) { return (x.account || x).accountId; }).filter(Boolean);
             return ids.reduce(function (p, sid) {
-              return p.then(function () { return soft(api('savings/users/accounts/' + sid)); })
-                .then(function () { return soft(api('savings/users/accounts/' + sid + '/documents')); });
+              return p.then(function () { return step('Savings account', api('savings/users/accounts/' + sid)); })
+                .then(function () { return step('Savings statements', api('savings/users/accounts/' + sid + '/documents')); });
             }, Promise.resolve());
           }));
         })
-        .then(function () { return exportAll(id).catch(function (e) { errors.push('export: ' + e.message); return { failed: 1 }; }); })
+        .then(function () { return exportAll(id).catch(function (e) { errors.push('export: ' + e.message); log('Transactions', false, e.message); return { failed: 1 }; }); })
         .then(function (r) {
           state.syncing = false; state.synced = true;
           send({ kind: 'sync-done', errors: errors, exportFailures: (r && r.failed) || 0 });

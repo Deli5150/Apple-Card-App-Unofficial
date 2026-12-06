@@ -20,6 +20,29 @@ data class Capture(val epochMillis: Long, val url: String, val body: String, val
 class Repository(private val context: Context) {
     private val file = File(context.filesDir, "card_data.json")
     private val settingsFile = File(context.filesDir, "settings.json")
+    private val reportFile = File(context.filesDir, "sync_report.txt")
+    private val sessionFile = File(context.filesDir, "web_session.txt")
+
+    /** Step-by-step result of the last sync (statuses and column names only — no amounts or merchants). */
+    private val _report = MutableStateFlow<List<String>>(emptyList())
+    val report: StateFlow<List<String>> = _report.asStateFlow()
+
+    fun startReport() {
+        _report.value = listOf("Sync started ${java.time.LocalDateTime.now().withNano(0)} · app ${dev.cardwallet.applecard.BuildConfig.VERSION_NAME}")
+        runCatching { reportFile.writeText(_report.value.joinToString("\n")) }
+    }
+    fun addReport(line: String) {
+        _report.value = _report.value + line
+        runCatching { reportFile.writeText(_report.value.joinToString("\n")) }
+    }
+
+    /**
+     * card.apple.com keeps its sign-in in the page's sessionStorage, which disappears when the app
+     * closes. Saving it lets the next visit pick the same session back up while Apple still honours it.
+     */
+    var webSessionId: String?
+        get() = runCatching { sessionFile.readText().trim().ifEmpty { null } }.getOrNull()
+        set(v) { runCatching { if (v == null) sessionFile.delete() else sessionFile.writeText(v) } }
 
     private val _data = MutableStateFlow(CardData())
     val data: StateFlow<CardData> = _data.asStateFlow()
@@ -33,6 +56,7 @@ class Repository(private val context: Context) {
     data class Settings(val creditLimitOverride: Double? = null, val biometricLock: Boolean = false)
 
     suspend fun load() = withContext(Dispatchers.IO) {
+        _report.value = runCatching { reportFile.readLines() }.getOrDefault(emptyList())
         _settings.value = runCatching {
             val o = JSONObject(settingsFile.readText())
             Settings(if (o.has("cl")) o.getDouble("cl") else null, o.optBoolean("bio"))
@@ -109,6 +133,7 @@ class Repository(private val context: Context) {
         save(base.copy(
             source = DataSource.LIVE,
             summary = base.summary.merge(result.summary),
+            installments = result.installments ?: base.installments,
             statements = statements,
             savings = savings,
             lastSyncEpoch = System.currentTimeMillis(),
@@ -117,6 +142,8 @@ class Repository(private val context: Context) {
 
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         file.delete()
+        reportFile.delete(); _report.value = emptyList()
+        webSessionId = null
         _captures.value = emptyList()
         _data.value = CardData()
     }

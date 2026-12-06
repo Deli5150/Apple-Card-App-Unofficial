@@ -1,4 +1,4 @@
-# Apple Card for Android (unofficial)
+# Apple Card App (Unofficial)
 
 > **Unofficial.** Not made, endorsed or supported by Apple Inc. or the card's issuing bank. Apple Card is a trademark of Apple Inc.
 > This is a personal client that shows the data your own card.apple.com session provides.

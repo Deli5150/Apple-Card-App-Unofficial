@@ -21,9 +21,9 @@ android {
         minSdk = 26
         targetSdk = 36
         // Bump both for every release. versionCode must always increase.
-        versionCode = 3
-        versionName = "0.1.0-beta.3"
-        buildConfigField("String", "UPDATE_REPO", "\"Deli5150/card-wallet-android\"")
+        versionCode = 4
+        versionName = "0.1.0-beta.4"
+        buildConfigField("String", "UPDATE_REPO", "\"Deli5150/Apple-Card-App-Unofficial\"")
     }
 
     signingConfigs {

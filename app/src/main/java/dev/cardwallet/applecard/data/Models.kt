@@ -212,6 +212,38 @@ data class AccountSummary(
     }
 }
 
+/** An Apple Card Monthly Installments plan (from the account's installmentPlans). */
+data class InstallmentPlan(
+    val id: String,
+    val name: String,
+    val merchant: String?,
+    val state: String,
+    val total: Double,
+    val remaining: Double?,
+    val monthly: Double?,
+    val paidToDate: Double?,
+    val months: Int?,
+    val startEpoch: Long?,
+    val endEpoch: Long?,
+    val nextDueEpoch: Long?,
+) {
+    val active: Boolean get() = state.equals("active", true) || state.equals("initiated", true)
+
+    fun toJson() = JSONObject().put("id", id).put("n", name).put("st", state).put("t", total).apply {
+        merchant?.let { put("m", it) }; remaining?.let { put("r", it) }; monthly?.let { put("mo", it) }
+        paidToDate?.let { put("p", it) }; months?.let { put("d", it) }; startEpoch?.let { put("s", it) }
+        endEpoch?.let { put("e", it) }; nextDueEpoch?.let { put("nd", it) }
+    }
+    companion object {
+        private fun JSONObject.d(k: String) = if (has(k)) getDouble(k) else null
+        private fun JSONObject.l(k: String) = if (has(k)) getLong(k) else null
+        fun fromJson(o: JSONObject) = InstallmentPlan(
+            o.getString("id"), o.optString("n"), o.optString("m").ifEmpty { null }, o.optString("st"), o.getDouble("t"),
+            o.d("r"), o.d("mo"), o.d("p"), if (o.has("d")) o.getInt("d") else null, o.l("s"), o.l("e"), o.l("nd"),
+        )
+    }
+}
+
 enum class DataSource(val label: String) { NONE("Not connected"), CSV("Imported CSV"), LIVE("card.apple.com") }
 
 data class CardData(
@@ -221,6 +253,7 @@ data class CardData(
     val statements: List<Statement> = emptyList(),
     val savings: Savings? = null,
     val lastSyncEpoch: Long? = null,
+    val installments: List<InstallmentPlan> = emptyList(),
 ) {
     fun toJson() = JSONObject().apply {
         put("schema", SCHEMA)
@@ -230,11 +263,12 @@ data class CardData(
         put("st", JSONArray().apply { statements.forEach { put(it.toJson()) } })
         savings?.let { put("sav", it.toJson()) }
         lastSyncEpoch?.let { put("sync", it) }
+        put("inst", JSONArray().apply { installments.forEach { put(it.toJson()) } })
     }
 
     companion object {
         /** Bump when stored data from older versions can't be trusted any more. */
-        const val SCHEMA = 2
+        const val SCHEMA = 3
 
         fun fromJson(o: JSONObject): CardData {
             val tx = o.optJSONArray("tx") ?: JSONArray()
@@ -246,6 +280,7 @@ data class CardData(
                 statements = (0 until st.length()).map { Statement.fromJson(st.getJSONObject(it)) },
                 savings = o.optJSONObject("sav")?.let { Savings.fromJson(it) },
                 lastSyncEpoch = if (o.has("sync")) o.getLong("sync") else null,
+                installments = o.optJSONArray("inst")?.let { a -> (0 until a.length()).map { InstallmentPlan.fromJson(a.getJSONObject(it)) } } ?: emptyList(),
             )
         }
     }

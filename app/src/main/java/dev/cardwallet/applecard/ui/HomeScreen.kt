@@ -90,10 +90,28 @@ fun HomeScreen(vm: AppViewModel, onExit: () -> Unit) {
         },
     ) {
         item {
-            val monthCats = a.spendIn(Window.current(Period.MONTH)).groupBy { it.category }.mapValues { (_, l) -> l.sumOf { it.amount } }
-            CardArt(monthCats, data.summary.lastFour, Modifier.padding(top = 4.dp).clickable { vm.go(Screen.CardInfo) })
+            CardArt(a.cycleCategories, data.summary.lastFour, paidOff = a.paidOff, modifier = Modifier.padding(top = 4.dp).clickable { vm.go(Screen.CardInfo) })
         }
         item { UpdateBanner() }
+        if (vm.needsSignIn.value && data.source != DataSource.NONE) item {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Wallet.Surface).clickable { vm.go(Screen.Web("", "Sign In")) }.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Sign In Again", style = Wallet.Headline)
+                    Text("Apple ended your card.apple.com session. You're seeing your last synced data" +
+                        (data.lastSyncEpoch?.let { " from ${Fmt.relative(it).lowercase()}" } ?: "") + ".", style = Wallet.Footnote)
+                }
+                Text("Sign In", color = Wallet.Blue, fontSize = 16.sp)
+            }
+        } else if (vm.backgroundSyncing.value) item {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.CircularProgressIndicator(Modifier.size(14.dp), color = Wallet.Secondary, strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Updating from card.apple.com…", style = Wallet.Footnote)
+            }
+        } else if (data.source != DataSource.NONE && data.lastSyncEpoch != null) item {
+            Text("Updated ${Fmt.relative(data.lastSyncEpoch).lowercase()}", style = Wallet.Footnote, modifier = Modifier.padding(start = 4.dp))
+        }
         if (data.source == DataSource.NONE) item {
             Column(Modifier.fillMaxWidth().clip(GroupShape).background(Wallet.Surface).padding(18.dp)) {
                 Text("Sign In to Apple Card", style = Wallet.Title2)

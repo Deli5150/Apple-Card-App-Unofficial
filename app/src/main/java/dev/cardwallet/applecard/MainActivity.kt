@@ -112,6 +112,7 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit) {
     var lastDepth by remember { mutableStateOf(1) }
     val depth = vm.stack.size
     val screen = vm.current
+    if (vm.backgroundSyncing.value && vm.current !is Screen.Web) dev.cardwallet.applecard.ui.BackgroundSync(vm)
     AnimatedContent(
         targetState = screen,
         transitionSpec = {
