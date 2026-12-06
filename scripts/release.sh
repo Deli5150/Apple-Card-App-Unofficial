@@ -28,8 +28,8 @@ PRE=(); [[ "$NAME" == *beta* ]] && PRE=(--prerelease)
 git tag -a "$TAG" -m "$TAG"
 git push origin HEAD "$TAG"
 if [[ -n "$NOTES" ]]; then
-  gh release create "$TAG" "$OUT" "${PRE[@]}" --title "Apple Card $NAME" --notes-file "$NOTES"
+  gh release create "$TAG" "$OUT" ${PRE[@]+"${PRE[@]}"} --title "Apple Card $NAME" --notes-file "$NOTES"
 else
-  gh release create "$TAG" "$OUT" "${PRE[@]}" --title "Apple Card $NAME" --generate-notes
+  gh release create "$TAG" "$OUT" ${PRE[@]+"${PRE[@]}"} --title "Apple Card $NAME" --generate-notes
 fi
 echo "Published $TAG"
