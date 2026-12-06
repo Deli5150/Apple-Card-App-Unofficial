@@ -80,7 +80,6 @@ fun PayScreen(vm: AppViewModel) {
     val statement = a.remainingStatement.coerceAtMost(max)
     val minimum = (a.data.summary.minimumPayment ?: 0.0).coerceAtMost(max)
     var amount by remember { mutableDoubleStateOf(if (statement > 0) statement else round(max * 0.48)) }
-    var scheduleMenu by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     var other by remember { mutableStateOf(false) }
 
@@ -134,28 +133,13 @@ fun PayScreen(vm: AppViewModel) {
             Spacer(Modifier.height(140.dp))
         }
 
-        Row(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).padding(20.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(Modifier.weight(1f)) {
-                PrimaryButton("Schedule", Modifier.fillMaxWidth(), dark = true, enabled = max > 0) { scheduleMenu = true }
-                if (scheduleMenu) Popup(alignment = Alignment.BottomStart, offset = IntOffset(0, -170), onDismissRequest = { scheduleMenu = false }) {
-                    Column(Modifier.width(190.dp).shadow(20.dp, RoundedCornerShape(26.dp)).clip(RoundedCornerShape(26.dp)).background(Wallet.Surface3).padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PrimaryButton("One-Time Payment", Modifier.fillMaxWidth(), dark = true) {
-                            scheduleMenu = false
-                            vm.go(Screen.Web("", "Schedule Payment", "Schedule ${Fmt.money(amount)} in Payments → Schedule"))
-                        }
-                        PrimaryButton("Set Up Autopay", Modifier.fillMaxWidth(), dark = true) {
-                            scheduleMenu = false
-                            vm.go(Screen.Web("", "Autopay", "Open Payments → Set Up Autopay"))
-                        }
-                    }
-                }
-            }
-            PrimaryButton("Pay ${Fmt.money(amount)}", Modifier.weight(1.3f), enabled = amount > 0) { confirm = true }
-        }
+        // One centred Pay button (scheduling isn't offered).
+        PrimaryButton(
+            "Pay ${Fmt.money(amount)}",
+            Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(horizontal = 32.dp, vertical = 20.dp).fillMaxWidth(),
+            enabled = amount > 0,
+        ) { confirm = true }
     }
 
     if (confirm) AlertDialog(
@@ -163,10 +147,10 @@ fun PayScreen(vm: AppViewModel) {
         containerColor = Wallet.Surface2,
         title = { Text("Pay ${Fmt.money(amount)}", color = Wallet.Text) },
         text = {
-            Text("Payments are submitted on card.apple.com in your signed-in session, so the bank confirms the amount and funding account itself. " +
-                "We'll open the payment page and keep ${Fmt.money(amount)} pinned at the top for you.", color = Wallet.Secondary)
+            Text("We'll open card.apple.com, fill in ${Fmt.money(amount)} and bring up Apple's \"Confirm and Authorize Payment\" screen. " +
+                "Check the bank account there, then tap Pay Now to send it. Nothing is paid until you tap it.", color = Wallet.Secondary)
         },
-        confirmButton = { TextButton({ confirm = false; vm.go(Screen.Web("", "Payment", "Enter ${Fmt.money(amount)} and tap Pay")) }) { Text("Continue") } },
+        confirmButton = { TextButton({ confirm = false; vm.go(Screen.Web("", "Payment", "Filling in ${Fmt.money(amount)}…", payAmount = amount)) }) { Text("Continue") } },
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } },
     )
 

@@ -74,6 +74,9 @@ sealed interface WebEvent {
     data object SyncStarted : WebEvent
     data class Progress(val step: String) : WebEvent
     data class Done(val partial: Boolean) : WebEvent
+    /** Amount filled in and Apple's "Confirm and Authorize Payment" screen is open. */
+    data class PayReady(val amount: String) : WebEvent
+    data class PayFillFailed(val reason: String) : WebEvent
 }
 
 /**
@@ -87,6 +90,7 @@ fun createCardWebView(
     vm: AppViewModel,
     path: String,
     background: Boolean = false,
+    payAmount: Double? = null,
     onEvent: (WebEvent) -> Unit,
     onProgress: (Int) -> Unit = {},
     onNavigated: (WebView) -> Unit = {},
@@ -135,6 +139,8 @@ fun createCardWebView(
                         vm.markSynced()
                         onEvent(WebEvent.Done(partial))
                     }
+                    "pay-ready" -> onEvent(WebEvent.PayReady(o.optString("amount")))
+                    "pay-fill-failed" -> onEvent(WebEvent.PayFillFailed(o.optString("reason")))
                     "signin-opened", "signin-shown" -> {
                         if (!signInNoted) {
                             signInNoted = true
@@ -155,6 +161,10 @@ fun createCardWebView(
             }
             // Pages that only exist inside the site (Installments, Statements…) are reached by navigating
             // there after sign-in; the page script reads this.
+            if (payAmount != null && payAmount > 0) {
+                val amt = String.format(java.util.Locale.US, "%.2f", payAmount)
+                WebViewCompat.addDocumentStartJavaScript(this, "window.__acPayAmount=" + JSONObject.quote(amt) + ";", setOf(CARD_ORIGIN))
+            }
             if (path.isNotEmpty() && path !in SERVER_ROUTES) {
                 WebViewCompat.addDocumentStartJavaScript(this, "window.__acRoute=" + JSONObject.quote(path) + ";", setOf(CARD_ORIGIN))
             }
@@ -203,6 +213,7 @@ fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
     var status by remember { mutableStateOf("Connecting to card.apple.com…") }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
+    var hint by remember { mutableStateOf(s.hint) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -228,10 +239,10 @@ fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
                 Text("Done", color = Color.Black, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             }
         }
-        if (!s.hint.isNullOrBlank()) {
+        if (!hint.isNullOrBlank()) {
             Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp))
                 .background(Wallet.Blue.copy(alpha = 0.18f)).padding(10.dp)) {
-                Text(s.hint, color = Wallet.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(hint.orEmpty(), color = Wallet.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             }
         }
         if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, Modifier.fillMaxWidth().height(2.dp), color = Wallet.Blue, trackColor = Wallet.Bg)
@@ -239,10 +250,12 @@ fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
         AndroidView(
             modifier = Modifier.fillMaxSize().imePadding(),
             factory = { c ->
-                createCardWebView(c, vm, s.path,
+                createCardWebView(c, vm, s.path, payAmount = s.payAmount,
                     onEvent = { e ->
                         when (e) {
                             WebEvent.SignInShown -> status = "Sign in with your Apple Account"
+                            is WebEvent.PayReady -> { status = "Review and tap Pay Now"; hint = "Check the bank, then tap Pay Now to send $${e.amount}" }
+                            is WebEvent.PayFillFailed -> { status = "Enter the amount below"; hint = "Couldn't fill it in automatically (${e.reason}). Enter $${String.format(java.util.Locale.US, "%.2f", s.payAmount ?: 0.0)} and tap Pay Now." }
                             WebEvent.SyncStarted -> status = "Signed in · Syncing your account…"
                             is WebEvent.Progress -> status = "Syncing · ${e.step}"
                             is WebEvent.Done -> {

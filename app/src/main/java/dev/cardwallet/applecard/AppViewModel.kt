@@ -29,7 +29,13 @@ sealed interface Screen {
     data object Rewards : Screen
     data object CardInfo : Screen
     /** Signed-in browser session on card.apple.com. */
-    data class Web(val path: String = "", val title: String = "Apple Card", val hint: String? = null) : Screen {
+    data class Web(
+        val path: String = "",
+        val title: String = "Apple Card",
+        val hint: String? = null,
+        /** Fill this amount into card.apple.com's payment form and open Apple's confirmation screen. */
+        val payAmount: Double? = null,
+    ) : Screen {
         /** Sign-in/sync visits return to the app by themselves once the sync finishes; task pages (pay, autopay…) stay open. */
         val autoClose: Boolean get() = hint == null
     }

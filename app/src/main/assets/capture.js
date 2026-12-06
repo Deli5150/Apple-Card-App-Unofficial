@@ -256,8 +256,49 @@
     }, 1200);
   }
 
+  // ---- payment pre-fill ------------------------------------------------------------------
+  // When the app opens this page to pay an amount: fill it into card.apple.com's payment form and
+  // press the form's "Pay Now", which only opens Apple's "Confirm and Authorize Payment" screen.
+  // The payment is sent only when YOU tap Pay Now on that confirmation screen; this never does.
+  var payStarted = false;
+  function prefillPayment() {
+    var amount = window.__acPayAmount;
+    if (payStarted || !amount || !state.accountId) return;
+    payStarted = true;
+    var tries = 0;
+    var timer = setInterval(function () {
+      if (++tries > 80) { clearInterval(timer); send({ kind: 'pay-fill-failed', reason: 'payment form not found' }); return; } // ~20s
+      var form = document.querySelector('form.one-time-payment');
+      var input = form && form.querySelector('input.currency-input-primary');
+      if (!input) return;
+      clearInterval(timer);
+      try {
+        input.focus();
+        var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, amount);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        input.blur();
+      } catch (e) { send({ kind: 'pay-fill-failed', reason: 'could not type the amount' }); return; }
+      // Give the page a moment to validate the amount, then open the confirmation screen.
+      setTimeout(function () {
+        var btn = form.querySelector('.pay-one-time');
+        var inner = btn && (btn.querySelector('button') || btn);
+        var disabled = !btn || btn.hasAttribute('disabled') || btn.getAttribute('aria-disabled') === 'true' || (inner && inner.disabled);
+        if (disabled) { send({ kind: 'pay-fill-failed', reason: 'Apple didn\u2019t accept $' + amount }); return; }
+        btn.click();
+        var waits = 0;
+        var w = setInterval(function () {
+          if (document.querySelector('.confirm-and-authorize-layout')) { clearInterval(w); send({ kind: 'pay-ready', amount: amount }); }
+          else if (++waits > 40) { clearInterval(w); send({ kind: 'pay-fill-failed', reason: 'confirmation screen didn\u2019t open' }); }
+        }, 250);
+      }, 700);
+    }, 250);
+  }
+
   function maybeStartSync() {
     goToRoute();
+    prefillPayment();
     if (state.syncing || state.synced || !state.accountId) return;
     state.syncing = true;
     var id = state.accountId;
