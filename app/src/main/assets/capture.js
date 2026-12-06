@@ -60,7 +60,10 @@
     var path = url.replace(/^https:\/\/servicing-api-card\.apple\.com\/ccs\/v1\/web\//, '').split('?')[0];
     if (path === 'users/accounts/' || path === 'users/accounts') {
       var a = data && data.accounts && data.accounts[0];
-      if (a && a.account && a.account.accountId) state.accountId = a.account.accountId;
+      if (a && a.account && a.account.accountId) {
+        if (!state.accountId) { state.accountId = a.account.accountId; reportSession(); send({ kind: 'signed-in' }); }
+        state.accountId = a.account.accountId;
+      }
     } else if (/^users\/accounts\/[^/]+$/.test(path) && data && data.accountDetails) {
       state.accountId = data.accountId || state.accountId;
       state.timeZone = data.productTimeZone || state.timeZone;

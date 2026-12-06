@@ -70,9 +70,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Live sync runs while the app is open, you've signed in before and no other card.apple.com page is open. */
+    /** Signed in just now: live sync starts even before the first numbers have arrived. */
+    private val justSignedIn = mutableStateOf(false)
+    fun signedInFromWeb() { justSignedIn.value = true; needsSignIn.value = false }
+
     val liveSyncActive: Boolean
         get() = loaded.value && foreground.value && !needsSignIn.value &&
-            repo.data.value.source == dev.cardwallet.applecard.data.DataSource.LIVE &&
+            (justSignedIn.value || repo.data.value.source == dev.cardwallet.applecard.data.DataSource.LIVE) &&
             current !is Screen.Web && current !is Screen.Payment
 
     /** Ask for fresh numbers right away (after a payment, pull to refresh…). */
@@ -108,9 +112,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun ingest(url: String, body: String) = viewModelScope.launch { repo.ingestLive(url, body) }
 
-    /** Leave the card.apple.com screen once its sync is done (only if it's still the screen on top). */
-    fun finishWebSession() = viewModelScope.launch {
-        kotlinx.coroutines.delay(600) // let the last messages land
+    /** Leave the card.apple.com screen (only if it's still the screen on top). */
+    fun finishWebSession(waitMs: Long = 600) = viewModelScope.launch {
+        kotlinx.coroutines.delay(waitMs) // let the last messages land
         if (current is Screen.Web) back()
     }
 

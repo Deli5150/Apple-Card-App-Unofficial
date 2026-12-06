@@ -112,7 +112,7 @@ fun HomeScreen(vm: AppViewModel, onExit: () -> Unit) {
         } else if (data.source != DataSource.NONE && data.lastSyncEpoch != null) item {
             Text("Updated ${Fmt.relative(data.lastSyncEpoch).lowercase()}", style = Wallet.Footnote, modifier = Modifier.padding(start = 4.dp))
         }
-        if (data.source == DataSource.NONE) item {
+        if (data.source == DataSource.NONE && !vm.backgroundSyncing.value) item {
             Column(Modifier.fillMaxWidth().clip(GroupShape).background(Wallet.Surface).padding(18.dp)) {
                 Text("Sign In to Apple Card", style = Wallet.Title2)
                 Text("Sign in with your Apple Account on card.apple.com to see your balance, payments, transactions and savings. " +

@@ -144,6 +144,7 @@ fun PaymentFlowScreen(vm: AppViewModel, s: Screen.Payment) {
                     createCardWebView(c, vm, "", payAmount = s.amount, onEvent = { e ->
                         when (e) {
                             WebEvent.SignInShown -> if (step !is PayStep.Done && step != PayStep.Sending) step = PayStep.SignIn
+                            WebEvent.SignedIn -> if (step == PayStep.SignIn) step = PayStep.Preparing("Getting your payment ready…")
                             WebEvent.SyncStarted -> if (step == PayStep.SignIn || step is PayStep.Preparing) step = PayStep.Preparing("Getting your payment ready…")
                             is WebEvent.PayReady -> { lastReview = e.review; step = PayStep.Review(e.review) }
                             is WebEvent.PayFillFailed -> step = PayStep.Failed("Couldn't set up the payment: ${e.reason}. Nothing was paid.", sent = false)

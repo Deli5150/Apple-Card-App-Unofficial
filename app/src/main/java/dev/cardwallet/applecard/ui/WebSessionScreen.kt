@@ -72,6 +72,8 @@ private fun allowedHost(host: String?): Boolean {
 sealed interface WebEvent {
     data object SignInShown : WebEvent
     data object SyncStarted : WebEvent
+    /** Apple accepted the sign-in and the page can read your account. */
+    data object SignedIn : WebEvent
     data class Progress(val step: String) : WebEvent
     data class Done(val partial: Boolean) : WebEvent
     /** Amount filled in and Apple's "Confirm and Authorize Payment" screen is open; [review] is what it says. */
@@ -165,6 +167,7 @@ fun createCardWebView(
                     "session" -> o.optString("id").takeIf { it.isNotBlank() }?.let { vm.repo.webSessionId = it }
                     "log" -> vm.repo.addReport((if (o.optBoolean("ok")) "✓ " else "✗ ") + o.optString("step") +
                         o.optString("detail").takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty())
+                    "signed-in" -> { vm.repo.addReport("✓ Signed in"); vm.markSynced(); onEvent(WebEvent.SignedIn) }
                     "sync-start" -> { vm.repo.addReport("✓ Signed in — syncing"); onEvent(WebEvent.SyncStarted) }
                     "sync-progress" -> onEvent(WebEvent.Progress(o.optString("step")))
                     "csv-sync" -> vm.importSyncedCsv(o.optString("body"), o.optBoolean("complete"))
@@ -299,6 +302,13 @@ fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
                             is WebEvent.PayReady -> { status = "Review and tap Pay Now"; hint = "Check the bank, then tap Pay Now to send $${e.amount}" }
                             WebEvent.PayDone, is WebEvent.PayError, WebEvent.PayUnknown -> {}
                             is WebEvent.PayFillFailed -> { status = "Enter the amount below"; hint = "Couldn't fill it in automatically (${e.reason}). Enter $${String.format(java.util.Locale.US, "%.2f", s.payAmount ?: 0.0)} and tap Pay Now." }
+                            WebEvent.SignedIn -> if (s.autoClose) {
+                                // Back to the app right away; live sync loads your data in the background.
+                                status = "Signed in"
+                                vm.signedInFromWeb()
+                                webView?.stopLoading()
+                                vm.finishWebSession(0)
+                            }
                             WebEvent.SyncStarted -> status = "Signed in · Syncing your account…"
                             is WebEvent.Progress -> status = "Syncing · ${e.step}"
                             is WebEvent.Done -> {
