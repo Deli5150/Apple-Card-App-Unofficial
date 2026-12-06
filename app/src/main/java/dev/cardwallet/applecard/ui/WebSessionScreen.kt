@@ -86,12 +86,17 @@ fun createCardWebView(
     c: Context,
     vm: AppViewModel,
     path: String,
+    background: Boolean = false,
     onEvent: (WebEvent) -> Unit,
     onProgress: (Int) -> Unit = {},
     onNavigated: (WebView) -> Unit = {},
 ): WebView {
     if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
     val script = c.assets.open("capture.js").bufferedReader().use { it.readText() }
+    // Every visit gets its own report, so it always describes the latest attempt — even one that
+    // stops at Apple's sign-in page before any syncing happens.
+    vm.repo.startReport(if (background) "in background" else "on screen")
+    var signInNoted = false
     return WebView(c).apply {
         setBackgroundColor(android.graphics.Color.BLACK)
         settings.javaScriptEnabled = true
@@ -117,7 +122,7 @@ fun createCardWebView(
                     "session" -> o.optString("id").takeIf { it.isNotBlank() }?.let { vm.repo.webSessionId = it }
                     "log" -> vm.repo.addReport((if (o.optBoolean("ok")) "✓ " else "✗ ") + o.optString("step") +
                         o.optString("detail").takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty())
-                    "sync-start" -> { vm.repo.startReport(); onEvent(WebEvent.SyncStarted) }
+                    "sync-start" -> { vm.repo.addReport("✓ Signed in — syncing"); onEvent(WebEvent.SyncStarted) }
                     "sync-progress" -> onEvent(WebEvent.Progress(o.optString("step")))
                     "csv-sync" -> vm.importSyncedCsv(o.optString("body"), o.optBoolean("complete"))
                     "csv" -> vm.importCsv(o.optString("body"))
@@ -127,7 +132,14 @@ fun createCardWebView(
                         vm.markSynced()
                         onEvent(WebEvent.Done(partial))
                     }
-                    "signin-opened", "signin-shown" -> onEvent(WebEvent.SignInShown)
+                    "signin-opened", "signin-shown" -> {
+                        if (!signInNoted) {
+                            signInNoted = true
+                            vm.repo.addReport("✗ Apple asked you to sign in" +
+                                if (background) " — background refresh stopped. Tap Sign In Again on the home screen." else " — waiting for you to sign in")
+                        }
+                        onEvent(WebEvent.SignInShown)
+                    }
                 }
             }
         }
@@ -255,7 +267,7 @@ fun BackgroundSync(vm: AppViewModel) {
     AndroidView(
         modifier = Modifier.size(1.dp).alpha(0f),
         factory = {
-            createCardWebView(ctx, vm, "", onEvent = { e ->
+            createCardWebView(ctx, vm, "", background = true, onEvent = { e ->
                 when (e) {
                     WebEvent.SignInShown -> vm.endBackgroundSync(needsSignIn = true)
                     is WebEvent.Done -> vm.endBackgroundSync(needsSignIn = false)

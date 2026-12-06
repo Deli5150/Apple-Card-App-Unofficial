@@ -313,7 +313,9 @@ private fun MissingTransactionsCard(vm: AppViewModel) {
             style = Wallet.Footnote, modifier = Modifier.padding(top = 4.dp),
         )
         Spacer(Modifier.height(12.dp))
-        PrimaryButton("Get Transactions", Modifier.fillMaxWidth()) {
+        PrimaryButton("Sync Now", Modifier.fillMaxWidth()) { vm.go(Screen.Web("", "Sync")) }
+        Spacer(Modifier.height(8.dp))
+        PrimaryButton("Export from card.apple.com Instead", Modifier.fillMaxWidth(), dark = true) {
             vm.go(Screen.Web("/statements", "Get Transactions", "Tap Export Transactions, choose CSV and the dates you want, then Export"))
         }
         if (report.isNotEmpty()) Text("Copy Sync Report", color = Wallet.Blue, fontSize = 15.sp,

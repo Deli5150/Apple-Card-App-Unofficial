@@ -30,8 +30,9 @@ class Repository(private val context: Context) {
     private val _report = MutableStateFlow<List<String>>(emptyList())
     val report: StateFlow<List<String>> = _report.asStateFlow()
 
-    fun startReport() {
-        _report.value = listOf("Sync started ${java.time.LocalDateTime.now().withNano(0)} · app ${dev.cardwallet.applecard.BuildConfig.VERSION_NAME}")
+    /** Begins a fresh report for a new visit to card.apple.com ([where] = "on screen" / "in background"). */
+    fun startReport(where: String) {
+        _report.value = listOf("Sync attempt ${java.time.LocalDateTime.now().withNano(0)} · app ${dev.cardwallet.applecard.BuildConfig.VERSION_NAME} · $where")
         runCatching { reportFile.writeText(_report.value.joinToString("\n")) }
     }
     fun addReport(line: String) {
