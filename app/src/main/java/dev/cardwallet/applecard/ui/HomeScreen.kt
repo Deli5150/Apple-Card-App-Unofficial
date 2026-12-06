@@ -1,0 +1,246 @@
+package dev.cardwallet.applecard.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.AttachMoney
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CreditCard
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import dev.cardwallet.applecard.AppViewModel
+import dev.cardwallet.applecard.Screen
+import dev.cardwallet.applecard.data.Analytics
+import dev.cardwallet.applecard.data.DataSource
+import dev.cardwallet.applecard.data.Period
+import dev.cardwallet.applecard.data.Window
+import java.time.LocalDate
+
+@Composable
+fun rememberAnalytics(vm: AppViewModel): Analytics {
+    val data by vm.repo.data.collectAsState()
+    val settings by vm.repo.settings.collectAsState()
+    return remember(data, settings) { Analytics(data, settings) }
+}
+
+@Composable
+fun HomeScreen(vm: AppViewModel, onExit: () -> Unit) {
+    val a = rememberAnalytics(vm)
+    val data = a.data
+    var menu by remember { mutableStateOf(false) }
+    val today = LocalDate.now()
+
+    WalletPage(
+        onBack = onExit,
+        closeIcon = true,
+        trailing = {
+            PillGroup {
+                PillIcon(Icons.Default.CreditCard, "Card information") { vm.go(Screen.CardInfo) }
+                PillIcon(Icons.Default.MoreHoriz, "More") { menu = true }
+            }
+            if (menu) MoreMenu(vm, a, onDismiss = { menu = false })
+        },
+        overlay = {
+            SearchFab(Modifier.align(Alignment.BottomEnd).windowInsetsPadding(WindowInsets.navigationBars).padding(20.dp)) { vm.go(Screen.Search) }
+        },
+    ) {
+        item {
+            val monthCats = a.spendIn(Window.current(Period.MONTH)).groupBy { it.category }.mapValues { (_, l) -> l.sumOf { it.amount } }
+            CardArt(monthCats, data.summary.lastFour, Modifier.padding(top = 4.dp).clickable { vm.go(Screen.CardInfo) })
+        }
+        item { UpdateBanner() }
+        if (data.source == DataSource.DEMO) item {
+            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Wallet.Surface).clickable { vm.go(Screen.Account) }.padding(14.dp)) {
+                Column {
+                    Text("Showing sample data", style = Wallet.Headline)
+                    Text("Sign in to card.apple.com or import your exported transactions to see your own account.", style = Wallet.Footnote)
+                    Text("Connect Account", color = Wallet.Blue, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+        }
+        item { Tiles(vm, a) }
+        item {
+            GroupCard {
+                ListRow(
+                    "Savings Account", leading = { SavingsBadge() }, divider = false,
+                    trailing = { data.savings?.let { Text(Fmt.money(it.balance), style = Wallet.Body.copy(color = Wallet.Secondary)) } },
+                    onClick = { vm.go(Screen.Savings) },
+                )
+            }
+        }
+        item {
+            SectionHeader("Latest Card Transactions", trailing = {
+                Box(Modifier.size(28.dp).clip(CircleShape).background(Wallet.Surface2).clickable { vm.go(Screen.TxList(today.year, today.monthValue)) },
+                    contentAlignment = Alignment.Center) { Icon(Icons.Default.FilterList, "All", tint = Wallet.Secondary, modifier = Modifier.size(16.dp)) }
+            })
+        }
+        item {
+            val latest = a.latest(12)
+            GroupCard {
+                if (latest.isEmpty()) Text("No transactions yet", style = Wallet.Footnote, modifier = Modifier.padding(16.dp))
+                latest.forEachIndexed { i, t -> TxRow(t, divider = i != latest.lastIndex) { vm.go(Screen.TxDetail(t.id)) } }
+            }
+        }
+        val months = a.monthsOf(today.year)
+        if (months.isNotEmpty()) {
+            item { SectionHeader(today.year.toString()) }
+            item {
+                GroupCard {
+                    months.forEachIndexed { i, (m, count) ->
+                        ListRow(Fmt.month(m), "$count Transactions", leading = { ListBadge() }, divider = i != months.lastIndex,
+                            onClick = { vm.go(Screen.TxList(today.year, m)) })
+                    }
+                }
+            }
+        }
+        val years = a.previousYears()
+        if (years.isNotEmpty()) {
+            item { SectionHeader("Previous Years") }
+            item {
+                GroupCard {
+                    years.forEachIndexed { i, (y, count) ->
+                        ListRow("Transactions in $y", "$count Transactions", leading = { ListBadge() }, divider = i != years.lastIndex,
+                            onClick = { vm.go(Screen.TxList(y)) })
+                    }
+                }
+            }
+        }
+        item {
+            FootnoteText(
+                "Apple Card is issued by the bank named on card.apple.com. This app is an unofficial client: it shows the information your own " +
+                    "card.apple.com session provides and stores it only on this device.",
+                Modifier.padding(top = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun Tiles(vm: AppViewModel, a: Analytics) {
+    val s = a.data.summary
+    Row(Modifier.fillMaxWidth().height(250.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Tile(Modifier.weight(1f).fillMaxWidth(), onClick = { vm.go(Screen.Balance) }) {
+                Text("Card Balance", style = Wallet.Subhead)
+                Text(Fmt.money(a.cardBalance), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Wallet.Text)
+                a.available?.let { Text("${Fmt.money(it)} Available", style = Wallet.Footnote) }
+                    ?: if (a.balanceIsEstimate) Text("Estimated from imported activity", style = Wallet.Footnote) else Unit
+            }
+            Tile(Modifier.weight(1.15f).fillMaxWidth(), onClick = { vm.go(Screen.Activity(Period.YEAR)) }) {
+                Text("Yearly Activity", style = Wallet.Subhead)
+                if (a.yearCashKnown) Text("+${Fmt.money(a.yearCash)} Daily Cash", style = Wallet.Footnote)
+                Spacer(Modifier.weight(1f))
+                SpendBars(a.buckets(Window.current(Period.YEAR)), Modifier.fillMaxWidth().height(44.dp),
+                    highlightIndex = LocalDate.now().monthValue - 1, barWidthFraction = 0.5f)
+            }
+        }
+        Tile(Modifier.weight(1f).fillMaxHeight(), onClick = { vm.go(Screen.Pay) }) {
+            val remaining = a.remainingStatement
+            val due = s.paymentDueEpoch?.let { Fmt.localDate(it) }
+            if (remaining <= 0.005) {
+                Text("No Payment Due", style = Wallet.Subhead)
+                val prev = LocalDate.now().minusMonths(1).month.name.lowercase().replaceFirstChar { it.uppercase() }
+                Text("You've paid your $prev balance.", style = Wallet.Subhead.copy(color = Wallet.Secondary))
+            } else {
+                Text("Payment Due", style = Wallet.Subhead)
+                Text(Fmt.money(remaining), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Wallet.Text)
+                if (due != null) Text("Due ${due.month.name.lowercase().replaceFirstChar { it.uppercase() }} ${due.dayOfMonth}", style = Wallet.Subhead.copy(color = Wallet.Secondary))
+                s.minimumPayment?.takeIf { it > 0 }?.let { Text("Minimum ${Fmt.money(it)}", style = Wallet.Footnote) }
+            }
+            Spacer(Modifier.weight(1f))
+            Box(Modifier.fillMaxWidth().height(40.dp).clip(CircleShape).background(Wallet.Surface3).clickable { vm.go(Screen.Pay) },
+                contentAlignment = Alignment.Center) {
+                Text(if (remaining <= 0.005) "Pay More" else "Pay", style = Wallet.Headline)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Tile(modifier: Modifier, onClick: () -> Unit, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    Column(modifier.clip(GroupShape).background(Wallet.Surface).clickable(onClick = onClick).padding(14.dp), content = content)
+}
+
+@Composable
+fun SavingsBadge() {
+    Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(Brush.linearGradient(listOf(androidx.compose.ui.graphics.Color(0xFF64D2FF), androidx.compose.ui.graphics.Color(0xFF0A84FF)))),
+        contentAlignment = Alignment.Center) { Icon(Icons.Default.AccountBalance, null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(18.dp)) }
+}
+
+@Composable
+fun ListBadge() {
+    Box(Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)).background(Wallet.Bg), contentAlignment = Alignment.Center) {
+        Icon(Icons.AutoMirrored.Filled.FormatListBulleted, null, tint = Wallet.Text, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun MoreMenu(vm: AppViewModel, a: Analytics, onDismiss: () -> Unit) {
+    Popup(alignment = Alignment.TopEnd, offset = IntOffset(0, 140), onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
+        Column(Modifier.width(260.dp).shadow(24.dp, RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).background(Wallet.Surface2.copy(alpha = 0.97f)).padding(vertical = 6.dp)) {
+            @Composable fun item(icon: ImageVector, title: String, sub: String? = null, go: () -> Unit) {
+                Row(Modifier.fillMaxWidth().clickable { onDismiss(); go() }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(icon, null, tint = Wallet.Text, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text(title, style = Wallet.Callout)
+                        if (sub != null) Text(sub, style = Wallet.Caption)
+                    }
+                }
+            }
+            item(Icons.Default.Schedule, "Autopay") { vm.go(Screen.Web("", "Autopay", "Open Payments → Set Up Autopay")) }
+            item(Icons.Default.Repeat, "Recurring", "${a.recurring().size} merchants") { vm.go(Screen.Recurring) }
+            item(Icons.Default.CalendarMonth, "Monthly Installments") { vm.go(Screen.Installments) }
+            item(Icons.Default.Star, "Rewards & Offers") { vm.go(Screen.Rewards) }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp), thickness = 6.dp, color = Wallet.Bg.copy(alpha = 0.35f))
+            item(Icons.Default.Sync, "Sync with card.apple.com") { vm.go(Screen.Web()) }
+            item(Icons.Default.AttachMoney, "Statements") { vm.go(Screen.Balance) }
+            item(Icons.Default.Info, "Account Details") { vm.go(Screen.Account) }
+        }
+    }
+}

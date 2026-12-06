@@ -1,0 +1,153 @@
+package dev.cardwallet.applecard.data
+
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.temporal.TemporalAdjusters
+import kotlin.math.max
+
+enum class Period { WEEK, MONTH, YEAR }
+
+/** A window of time on the Activity screen: [start, endExclusive). */
+data class Window(val period: Period, val start: LocalDate) {
+    val endExclusive: LocalDate = when (period) {
+        Period.WEEK -> start.plusWeeks(1)
+        Period.MONTH -> start.plusMonths(1)
+        Period.YEAR -> start.plusYears(1)
+    }
+    fun previous() = Window(period, when (period) {
+        Period.WEEK -> start.minusWeeks(1); Period.MONTH -> start.minusMonths(1); Period.YEAR -> start.minusYears(1)
+    })
+    fun contains(d: LocalDate) = !d.isBefore(start) && d.isBefore(endExclusive)
+
+    companion object {
+        fun current(p: Period, today: LocalDate = LocalDate.now()) = Window(p, when (p) {
+            Period.WEEK -> today.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
+            Period.MONTH -> today.withDayOfMonth(1)
+            Period.YEAR -> today.withDayOfYear(1)
+        })
+        fun offset(p: Period, back: Int, today: LocalDate = LocalDate.now()): Window {
+            var w = current(p, today); repeat(back) { w = w.previous() }; return w
+        }
+    }
+}
+
+data class Bucket(val label: String, val byCategory: Map<Category, Double>) { val total get() = byCategory.values.sum() }
+
+data class GroupRow(val key: String, val category: Category, val count: Int, val total: Double, val previousTotal: Double)
+
+/** Everything derived from the raw transactions, so screens stay simple. */
+class Analytics(val data: CardData, private val settings: Repository.Settings, private val today: LocalDate = LocalDate.now()) {
+    val tx = data.transactions
+
+    val creditLimit: Double? = settings.creditLimitOverride ?: data.summary.creditLimit
+
+    /** When the source can't tell us the balance (CSV), estimate it from the running total. */
+    val cardBalance: Double = data.summary.cardBalance ?: max(0.0, tx.filter { it.type != TxType.INSTALLMENT }.sumOf { it.amount })
+    val installmentBalance: Double = data.summary.installmentBalance ?: 0.0
+    val totalBalance: Double = data.summary.totalBalance ?: (cardBalance + installmentBalance)
+    val available: Double? = data.summary.availableCredit ?: creditLimit?.let { it - totalBalance }
+    val balanceIsEstimate = data.summary.cardBalance == null
+
+    private val monthStart = today.withDayOfMonth(1)
+    val lastStatement: Statement? = data.statements.maxByOrNull { it.year * 100 + it.month }
+    val previousMonthBalance: Double = lastStatement?.balance ?: data.summary.statementBalance ?: 0.0
+    val newSpending = tx.filter { it.amount > 0 && !it.date.isBefore(monthStart) }.sumOf { it.amount }
+    val paymentsAndCredits = -tx.filter { it.amount < 0 && !it.date.isBefore(monthStart) }.sumOf { it.amount }
+    val remainingStatement: Double = data.summary.remainingStatementBalance ?: max(0.0, previousMonthBalance - paymentsAndCredits)
+
+    val yearCash: Double = tx.filter { it.date.year == today.year }.sumOf { it.dailyCash }
+    val yearCashKnown: Boolean = tx.any { it.cashPercent != null }
+
+    fun latest(n: Int = 10) = tx.take(n)
+
+    /** Month → count for the given year, newest month first. */
+    fun monthsOf(year: Int): List<Pair<Int, Int>> =
+        tx.filter { it.date.year == year }.groupingBy { it.date.monthValue }.eachCount().toList().sortedByDescending { it.first }
+
+    fun previousYears(): List<Pair<Int, Int>> =
+        tx.filter { it.date.year < today.year }.groupingBy { it.date.year }.eachCount().toList().sortedByDescending { it.first }
+
+    fun inWindow(w: Window) = tx.filter { w.contains(it.date) }
+    fun spendIn(w: Window) = inWindow(w).filter { it.isSpend }
+
+    fun buckets(w: Window): List<Bucket> {
+        val spend = spendIn(w)
+        fun bucket(label: String, f: (Transaction) -> Boolean) =
+            Bucket(label, spend.filter(f).groupBy { it.category }.mapValues { (_, l) -> l.sumOf { it.amount } })
+        return when (w.period) {
+            Period.YEAR -> (1..12).map { m -> bucket(java.time.Month.of(m).name.take(3).lowercase().replaceFirstChar { it.uppercase() }) { it.date.monthValue == m } }
+            Period.MONTH -> (1..w.start.lengthOfMonth()).map { d -> bucket(if (d == 1 || d % 7 == 1) d.toString() else "") { it.date.dayOfMonth == d } }
+            Period.WEEK -> (0..6).map { i -> val day = w.start.plusDays(i.toLong()); bucket(day.dayOfWeek.name.take(1)) { it.date == day } }
+        }
+    }
+
+    fun byCategory(w: Window): List<GroupRow> {
+        val cur = spendIn(w).groupBy { it.category }
+        val prev = spendIn(w.previous()).groupBy { it.category }
+        return cur.map { (c, l) -> GroupRow(c.label, c, l.size, l.sumOf { it.amount }, prev[c].orEmpty().sumOf { it.amount }) }
+            .sortedByDescending { it.total }
+    }
+
+    fun byMerchant(w: Window): List<GroupRow> {
+        val cur = spendIn(w).groupBy { it.merchant }
+        val prev = spendIn(w.previous()).groupBy { it.merchant }
+        return cur.map { (m, l) -> GroupRow(m, l.first().category, l.size, l.sumOf { it.amount }, prev[m].orEmpty().sumOf { it.amount }) }
+            .sortedByDescending { it.total }
+    }
+
+    fun largest(w: Window, n: Int = 3) = spendIn(w).sortedByDescending { it.amount }.take(n)
+    fun frequent(w: Window, n: Int = 3) = byMerchant(w).sortedByDescending { it.count }.take(n)
+
+    /** Spend so far in this window vs the same point of the previous window. */
+    fun comparison(w: Window): Double {
+        val elapsed = today.toEpochDay() - w.start.toEpochDay()
+        val prev = w.previous()
+        val cutoff = prev.start.plusDays(elapsed)
+        val prevSoFar = spendIn(prev).filter { it.date.isBefore(cutoff.plusDays(1)) }.sumOf { it.amount }
+        val cur = spendIn(w).sumOf { it.amount }
+        return if (w.contains(today)) cur - prevSoFar else cur - spendIn(prev).sumOf { it.amount }
+    }
+
+    /** Totals for the previous N complete windows (for the Highlights "average" card). */
+    fun history(p: Period, n: Int): List<Pair<String, Double>> {
+        var w = Window.current(p, today).previous()
+        val out = mutableListOf<Pair<String, Double>>()
+        repeat(n) {
+            val label = when (p) { Period.YEAR -> w.start.year.toString(); Period.MONTH -> w.start.month.name.take(3); Period.WEEK -> "${w.start.monthValue}/${w.start.dayOfMonth}" }
+            out += label to spendIn(w).sumOf { it.amount }
+            w = w.previous()
+        }
+        return out.reversed().dropWhile { it.second == 0.0 }
+    }
+
+    data class Credits(val payments: Double, val paymentCount: Int, val refunds: Double, val refundCount: Int, val adjustments: Double, val adjustmentCount: Int)
+
+    fun credits(w: Window): Credits {
+        val l = inWindow(w).filter { it.amount < 0 }
+        val p = l.filter { it.type == TxType.PAYMENT }
+        val r = l.filter { it.type == TxType.REFUND }
+        val a = l.filter { it.type != TxType.PAYMENT && it.type != TxType.REFUND }
+        return Credits(-p.sumOf { it.amount }, p.size, -r.sumOf { it.amount }, r.size, -a.sumOf { it.amount }, a.size)
+    }
+
+    fun cashIn(w: Window) = inWindow(w).sumOf { it.dailyCash }
+    fun cashCount(w: Window) = inWindow(w).count { it.dailyCash > 0 }
+
+    /** Recurring: same merchant charged in at least 3 different months with similar amounts. */
+    fun recurring(): List<Pair<String, List<Transaction>>> = tx.filter { it.isSpend }.groupBy { it.merchant }
+        .mapNotNull { (m, l) ->
+            val months = l.map { it.date.year * 12 + it.date.monthValue }.toSet()
+            val amounts = l.map { "%.0f".format(it.amount) }.groupingBy { it }.eachCount()
+            if (months.size >= 3 && amounts.values.max() >= 3) m to l else null
+        }.sortedByDescending { it.second.first().epochMillis }
+
+    fun installments() = tx.filter { it.type == TxType.INSTALLMENT }
+
+    /** Statement list; computed from transactions when the source didn't provide one. */
+    fun statements(): List<Statement> {
+        if (data.statements.isNotEmpty()) return data.statements.sortedByDescending { it.year * 100 + it.month }
+        return tx.filter { it.date.isBefore(monthStart) }.groupBy { it.date.year * 100 + it.date.monthValue }
+            .map { (k, l) -> Statement(k / 100, k % 100, l.filter { it.amount > 0 }.sumOf { it.amount }) }
+            .sortedByDescending { it.year * 100 + it.month }
+    }
+}

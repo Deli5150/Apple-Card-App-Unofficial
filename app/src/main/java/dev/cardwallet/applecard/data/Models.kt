@@ -1,0 +1,212 @@
+package dev.cardwallet.applecard.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+/** How a card transaction was made — drives the Daily Cash percentage shown in the UI. */
+enum class PayMethod(val label: String) {
+    APPLE_PAY("Apple Pay"),
+    CARD_NUMBER("Card Number Used"),
+    PHYSICAL("Physical Card"),
+    INSTALLMENTS("Apple Card Monthly Installments"),
+    UNKNOWN("");
+}
+
+enum class TxType { PURCHASE, PAYMENT, REFUND, CREDIT, ADJUSTMENT, INSTALLMENT, INTEREST, FEE, DAILY_CASH }
+
+/** Wallet-style spending categories (what the Activity screen groups by). */
+enum class Category(val label: String, val argb: Long) {
+    SHOPPING("Shopping", 0xFFFFC21A),
+    FOOD("Food & Drinks", 0xFFF08A3C),
+    ENTERTAINMENT("Entertainment", 0xFFE264C9),
+    SERVICES("Services", 0xFF8E63E8),
+    TRANSPORTATION("Transportation", 0xFF3D8BFD),
+    HEALTH("Health", 0xFFEF4E5A),
+    TRAVEL("Travel", 0xFF34C759),
+    OTHER("Other", 0xFF8E8E93);
+
+    companion object {
+        /** Maps the categories Apple uses in its CSV/JSON export onto Wallet's groups. */
+        fun fromApple(raw: String?): Category {
+            val s = raw?.lowercase()?.trim() ?: return OTHER
+            return when {
+                s.isEmpty() -> OTHER
+                listOf("restaurant", "food", "grocer", "drink", "dining", "coffee").any { it in s } -> FOOD
+                listOf("entertain", "game", "music", "movie", "stream").any { it in s } -> ENTERTAINMENT
+                listOf("transport", "gas", "fuel", "parking", "toll", "transit", "auto", "charging", "ev ").any { it in s } -> TRANSPORTATION
+                listOf("medical", "health", "pharm", "fitness", "doctor").any { it in s } -> HEALTH
+                listOf("travel", "airline", "hotel", "lodging", "car rental").any { it in s } -> TRAVEL
+                listOf("service", "utilit", "insurance", "telecom", "subscription", "education").any { it in s } -> SERVICES
+                listOf("shop", "merchandise", "retail", "electronics", "clothing", "department").any { it in s } -> SHOPPING
+                else -> OTHER
+            }
+        }
+    }
+}
+
+data class Transaction(
+    val id: String,
+    val epochMillis: Long,
+    val merchant: String,
+    val description: String = merchant,
+    /** Positive = money spent (charge). Negative = money returned to the card (payment, refund, credit). */
+    val amount: Double,
+    val type: TxType = TxType.PURCHASE,
+    val category: Category = Category.OTHER,
+    val pending: Boolean = false,
+    val method: PayMethod = PayMethod.UNKNOWN,
+    /** Daily Cash percent, e.g. 1, 2 or 3; null when unknown. */
+    val cashPercent: Int? = null,
+    val location: String? = null,
+    val source: String = "unknown",
+) {
+    val date: LocalDate by lazy(LazyThreadSafetyMode.NONE) { Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()).toLocalDate() }
+    val isSpend: Boolean get() = amount > 0 && type in setOf(TxType.PURCHASE, TxType.INSTALLMENT)
+    val dailyCash: Double get() = if (isSpend && cashPercent != null) amount * cashPercent / 100.0 else 0.0
+
+    fun toJson() = JSONObject().apply {
+        put("id", id); put("t", epochMillis); put("m", merchant); put("d", description)
+        put("a", amount); put("type", type.name); put("c", category.name); put("p", pending)
+        put("method", method.name); cashPercent?.let { put("cash", it) }; location?.let { put("loc", it) }
+        put("src", source)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject) = Transaction(
+            id = o.getString("id"),
+            epochMillis = o.getLong("t"),
+            merchant = o.optString("m"),
+            description = o.optString("d", o.optString("m")),
+            amount = o.getDouble("a"),
+            type = runCatching { TxType.valueOf(o.optString("type")) }.getOrDefault(TxType.PURCHASE),
+            category = runCatching { Category.valueOf(o.optString("c")) }.getOrDefault(Category.OTHER),
+            pending = o.optBoolean("p"),
+            method = runCatching { PayMethod.valueOf(o.optString("method")) }.getOrDefault(PayMethod.UNKNOWN),
+            cashPercent = if (o.has("cash")) o.getInt("cash") else null,
+            location = o.optString("loc").ifEmpty { null },
+            source = o.optString("src", "unknown"),
+        )
+    }
+}
+
+data class Statement(val year: Int, val month: Int, val balance: Double) {
+    fun toJson() = JSONObject().put("y", year).put("m", month).put("b", balance)
+    companion object { fun fromJson(o: JSONObject) = Statement(o.getInt("y"), o.getInt("m"), o.getDouble("b")) }
+}
+
+data class SavingsTx(val epochMillis: Long, val title: String, val subtitle: String, val amount: Double) {
+    fun toJson() = JSONObject().put("t", epochMillis).put("ti", title).put("s", subtitle).put("a", amount)
+    companion object {
+        fun fromJson(o: JSONObject) = SavingsTx(o.getLong("t"), o.optString("ti"), o.optString("s"), o.getDouble("a"))
+    }
+}
+
+data class Savings(
+    val balance: Double,
+    val apy: Double?,
+    /** (epochMillis, balance) points for the chart. */
+    val history: List<Pair<Long, Double>>,
+    val transactions: List<SavingsTx>,
+) {
+    fun toJson() = JSONObject().apply {
+        put("b", balance); apy?.let { put("apy", it) }
+        put("h", JSONArray().apply { history.forEach { put(JSONArray().put(it.first).put(it.second)) } })
+        put("tx", JSONArray().apply { transactions.forEach { put(it.toJson()) } })
+    }
+    companion object {
+        fun fromJson(o: JSONObject): Savings {
+            val h = o.optJSONArray("h") ?: JSONArray()
+            val tx = o.optJSONArray("tx") ?: JSONArray()
+            return Savings(
+                balance = o.getDouble("b"),
+                apy = if (o.has("apy")) o.getDouble("apy") else null,
+                history = (0 until h.length()).map { h.getJSONArray(it).let { p -> p.getLong(0) to p.getDouble(1) } },
+                transactions = (0 until tx.length()).map { SavingsTx.fromJson(tx.getJSONObject(it)) },
+            )
+        }
+    }
+}
+
+/** Account-level figures. Any of them may be unknown until a sync supplies it. */
+data class AccountSummary(
+    val cardBalance: Double? = null,
+    val availableCredit: Double? = null,
+    val creditLimit: Double? = null,
+    val statementBalance: Double? = null,
+    val remainingStatementBalance: Double? = null,
+    val installmentBalance: Double? = null,
+    val totalBalance: Double? = null,
+    val minimumPayment: Double? = null,
+    val paymentDueEpoch: Long? = null,
+    val lastFour: String? = null,
+    val holderName: String? = null,
+) {
+    fun merge(o: AccountSummary) = AccountSummary(
+        cardBalance = o.cardBalance ?: cardBalance,
+        availableCredit = o.availableCredit ?: availableCredit,
+        creditLimit = o.creditLimit ?: creditLimit,
+        statementBalance = o.statementBalance ?: statementBalance,
+        remainingStatementBalance = o.remainingStatementBalance ?: remainingStatementBalance,
+        installmentBalance = o.installmentBalance ?: installmentBalance,
+        totalBalance = o.totalBalance ?: totalBalance,
+        minimumPayment = o.minimumPayment ?: minimumPayment,
+        paymentDueEpoch = o.paymentDueEpoch ?: paymentDueEpoch,
+        lastFour = o.lastFour ?: lastFour,
+        holderName = o.holderName ?: holderName,
+    )
+
+    fun toJson() = JSONObject().apply {
+        cardBalance?.let { put("cb", it) }; availableCredit?.let { put("ac", it) }; creditLimit?.let { put("cl", it) }
+        statementBalance?.let { put("sb", it) }; remainingStatementBalance?.let { put("rsb", it) }
+        installmentBalance?.let { put("ib", it) }; totalBalance?.let { put("tb", it) }
+        minimumPayment?.let { put("mp", it) }; paymentDueEpoch?.let { put("due", it) }
+        lastFour?.let { put("l4", it) }; holderName?.let { put("name", it) }
+    }
+
+    companion object {
+        private fun JSONObject.d(k: String) = if (has(k)) getDouble(k) else null
+        fun fromJson(o: JSONObject) = AccountSummary(
+            o.d("cb"), o.d("ac"), o.d("cl"), o.d("sb"), o.d("rsb"), o.d("ib"), o.d("tb"), o.d("mp"),
+            if (o.has("due")) o.getLong("due") else null,
+            o.optString("l4").ifEmpty { null }, o.optString("name").ifEmpty { null },
+        )
+    }
+}
+
+enum class DataSource(val label: String) { DEMO("Sample data"), CSV("Imported CSV"), LIVE("card.apple.com") }
+
+data class CardData(
+    val source: DataSource = DataSource.DEMO,
+    val summary: AccountSummary = AccountSummary(),
+    val transactions: List<Transaction> = emptyList(),
+    val statements: List<Statement> = emptyList(),
+    val savings: Savings? = null,
+    val lastSyncEpoch: Long? = null,
+) {
+    fun toJson() = JSONObject().apply {
+        put("source", source.name)
+        put("summary", summary.toJson())
+        put("tx", JSONArray().apply { transactions.forEach { put(it.toJson()) } })
+        put("st", JSONArray().apply { statements.forEach { put(it.toJson()) } })
+        savings?.let { put("sav", it.toJson()) }
+        lastSyncEpoch?.let { put("sync", it) }
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): CardData {
+            val tx = o.optJSONArray("tx") ?: JSONArray()
+            val st = o.optJSONArray("st") ?: JSONArray()
+            return CardData(
+                source = runCatching { DataSource.valueOf(o.getString("source")) }.getOrDefault(DataSource.DEMO),
+                summary = o.optJSONObject("summary")?.let { AccountSummary.fromJson(it) } ?: AccountSummary(),
+                transactions = (0 until tx.length()).map { Transaction.fromJson(tx.getJSONObject(it)) },
+                statements = (0 until st.length()).map { Statement.fromJson(st.getJSONObject(it)) },
+                savings = o.optJSONObject("sav")?.let { Savings.fromJson(it) },
+                lastSyncEpoch = if (o.has("sync")) o.getLong("sync") else null,
+            )
+        }
+    }
+}

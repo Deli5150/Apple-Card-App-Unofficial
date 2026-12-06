@@ -1,0 +1,272 @@
+package dev.cardwallet.applecard.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.cardwallet.applecard.AppViewModel
+import dev.cardwallet.applecard.Screen
+import dev.cardwallet.applecard.data.PayMethod
+import dev.cardwallet.applecard.data.TxType
+
+@Composable
+fun TxListScreen(vm: AppViewModel, year: Int, month: Int?) {
+    val a = rememberAnalytics(vm)
+    val list = a.tx.filter { it.date.year == year && (month == null || it.date.monthValue == month) }
+    val title = if (month != null) "${Fmt.month(month)} $year" else "Transactions in $year"
+    WalletPage(onBack = { vm.back() }, title = title) {
+        item {
+            Column(Modifier.padding(start = 4.dp, top = 8.dp)) {
+                Text(title, style = Wallet.LargeTitle)
+                val spent = list.filter { it.isSpend }.sumOf { it.amount }
+                Text("${list.size} Transactions · ${Fmt.money(spent)} spent", style = Wallet.Subhead.copy(color = Wallet.Secondary))
+            }
+        }
+        if (month == null) {
+            // group by month inside a year
+            list.groupBy { it.date.monthValue }.toSortedMap(reverseOrder()).forEach { (m, l) ->
+                item { SectionHeader(Fmt.month(m)) }
+                item { GroupCard { l.forEachIndexed { i, t -> TxRow(t, i != l.lastIndex) { vm.go(Screen.TxDetail(t.id)) } } } }
+            }
+        } else {
+            item { GroupCard { list.forEachIndexed { i, t -> TxRow(t, i != list.lastIndex) { vm.go(Screen.TxDetail(t.id)) } } } }
+        }
+    }
+}
+
+@Composable
+fun TxDetailScreen(vm: AppViewModel, id: String) {
+    val a = rememberAnalytics(vm)
+    val t = a.tx.firstOrNull { it.id == id }
+    WalletPage(onBack = { vm.back() }, title = t?.merchant) {
+        if (t == null) { item { Text("Transaction not found", style = Wallet.Headline) }; return@WalletPage }
+        item {
+            Column(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                MerchantIcon(t.merchant, t.category, t.type, size = 72.dp)
+                Spacer(Modifier.height(12.dp))
+                Text(t.merchant, style = Wallet.Title2, textAlign = TextAlign.Center)
+                t.location?.let { Text(it, style = Wallet.Subhead.copy(color = Wallet.Secondary)) }
+                Spacer(Modifier.height(10.dp))
+                Text(Fmt.signedCredit(t.amount), fontSize = 44.sp, fontWeight = FontWeight.Bold, color = Wallet.Text)
+                Text(Fmt.dateTime(t.epochMillis), style = Wallet.Subhead.copy(color = Wallet.Secondary))
+            }
+        }
+        item {
+            GroupCard {
+                Column(Modifier.padding(16.dp)) {
+                    Text(if (t.pending) "Pending" else "Status: Complete", style = Wallet.Headline)
+                    if (t.method != PayMethod.UNKNOWN) Text(t.method.label, style = Wallet.Subhead.copy(color = Wallet.Secondary))
+                    Text(when (t.type) {
+                        TxType.PAYMENT -> "Payment"; TxType.REFUND -> "Refund"; TxType.INSTALLMENT -> "Monthly Installment"
+                        TxType.INTEREST -> "Interest Charge"; TxType.ADJUSTMENT -> "Adjustment"; TxType.FEE -> "Fee"
+                        TxType.CREDIT -> "Credit"; TxType.DAILY_CASH -> "Daily Cash"; TxType.PURCHASE -> t.category.label
+                    }, style = Wallet.Subhead.copy(color = Wallet.Secondary))
+                }
+            }
+        }
+        if (t.isSpend) item {
+            GroupCard {
+                ListRow("Daily Cash", t.cashPercent?.let { "$it% · Added to Savings" } ?: "Rate not reported by this data source",
+                    leading = { MerchantIcon("$", t.category, TxType.DAILY_CASH, 36.dp) },
+                    trailing = { if (t.cashPercent != null) Text("+" + Fmt.money(t.dailyCash), style = Wallet.Body) }, showChevron = false, divider = false)
+            }
+        }
+        if (t.description != t.merchant) item {
+            GroupCard { ListRow("Description", t.description, showChevron = false, divider = false) }
+        }
+        item {
+            GroupCard {
+                ListRow("Show All ${t.merchant} Transactions", titleColor = Wallet.Blue, onClick = { pendingSearch = t.merchant; vm.go(Screen.Search) })
+                ListRow("Report an Issue", titleColor = Wallet.Red, divider = false, onClick = { vm.go(Screen.Web("", "Report an Issue", "Find this transaction and choose Report an Issue")) })
+            }
+        }
+    }
+}
+
+/** Lets a detail page open Search with text already filled in. */
+internal var pendingSearch: String? = null
+
+@Composable
+fun SearchScreen(vm: AppViewModel) {
+    val a = rememberAnalytics(vm)
+    var q by remember { mutableStateOf(pendingSearch.orEmpty()) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { if (pendingSearch == null) focus.requestFocus(); pendingSearch = null }
+    val results = remember(q, a) {
+        if (q.isBlank()) emptyList() else {
+            val s = q.trim().lowercase()
+            a.tx.filter { t ->
+                s in t.merchant.lowercase() || s in t.description.lowercase() || s in t.category.label.lowercase() ||
+                    Fmt.money(kotlin.math.abs(t.amount)).contains(s) || "%.2f".format(kotlin.math.abs(t.amount)).startsWith(s)
+            }.take(200)
+        }
+    }
+    WalletPage(onBack = { vm.back() }, title = "Search") {
+        item {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Wallet.Surface2).padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Search, null, tint = Wallet.Secondary, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                androidx.compose.foundation.layout.Box(Modifier.weight(1f)) {
+                    if (q.isEmpty()) Text("Merchants, categories, amounts", style = Wallet.Body.copy(color = Wallet.Secondary))
+                    BasicTextField(q, { q = it }, singleLine = true, textStyle = Wallet.Body, cursorBrush = SolidColor(Wallet.Blue),
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus))
+                }
+            }
+        }
+        if (q.isNotBlank()) {
+            item {
+                Text("${results.size} results · ${Fmt.money(results.filter { it.isSpend }.sumOf { it.amount })} spent", style = Wallet.Footnote,
+                    modifier = Modifier.padding(start = 4.dp))
+            }
+            item { GroupCard { results.forEachIndexed { i, t -> TxRow(t, i != results.lastIndex) { vm.go(Screen.TxDetail(t.id)) } } } }
+        } else {
+            item { SectionHeader("Categories") }
+            item {
+                GroupCard {
+                    val cats = dev.cardwallet.applecard.data.Category.entries
+                    cats.forEachIndexed { i, c -> ListRow(c.label, leading = { CategoryTile(c) }, divider = i != cats.lastIndex, onClick = { q = c.label }) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RecurringScreen(vm: AppViewModel) {
+    val a = rememberAnalytics(vm)
+    val rec = a.recurring()
+    WalletPage(onBack = { vm.back() }, title = "Recurring") {
+        item { Text("Recurring", style = Wallet.LargeTitle, modifier = Modifier.padding(start = 4.dp, top = 8.dp)) }
+        item { FootnoteText("Merchants that have charged you a similar amount in at least three different months.") }
+        item {
+            GroupCard {
+                if (rec.isEmpty()) Text("No recurring charges found", style = Wallet.Footnote, modifier = Modifier.padding(16.dp))
+                rec.forEachIndexed { i, (m, l) ->
+                    val last = l.maxBy { it.epochMillis }
+                    ListRow(m, "${l.size} charges · last ${Fmt.relative(last.epochMillis)}", leading = { MerchantIcon(m, last.category) },
+                        trailing = { Text(Fmt.money(last.amount), style = Wallet.Body) }, divider = i != rec.lastIndex,
+                        onClick = { pendingSearch = m; vm.go(Screen.Search) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun InstallmentsScreen(vm: AppViewModel) {
+    val a = rememberAnalytics(vm)
+    val inst = a.installments()
+    WalletPage(onBack = { vm.back() }, title = "Monthly Installments") {
+        item { Text("Monthly Installments", style = Wallet.LargeTitle, modifier = Modifier.padding(start = 4.dp, top = 8.dp)) }
+        item {
+            GroupCard {
+                ListRow("Installment Balance", trailing = { Text(Fmt.money(a.installmentBalance), style = Wallet.Body.copy(color = Wallet.Secondary)) },
+                    showChevron = false, divider = false)
+            }
+        }
+        item {
+            GroupCard {
+                ListRow("Manage Installment Plans", "Opens Apple Card Monthly Installments on card.apple.com", titleColor = Wallet.Blue, divider = false,
+                    onClick = { vm.go(Screen.Web("", "Installments", "Open Installments")) })
+            }
+        }
+        if (inst.isNotEmpty()) {
+            item { SectionHeader("Installment Charges") }
+            item { GroupCard { inst.forEachIndexed { i, t -> TxRow(t, i != inst.lastIndex) { vm.go(Screen.TxDetail(t.id)) } } } }
+        }
+    }
+}
+
+@Composable
+fun RewardsScreen(vm: AppViewModel) {
+    val a = rememberAnalytics(vm)
+    val year = java.time.LocalDate.now().year
+    val byMonth = (1..12).map { m -> m to a.tx.filter { it.date.year == year && it.date.monthValue == m }.sumOf { it.dailyCash } }.filter { it.second > 0 }.reversed()
+    WalletPage(onBack = { vm.back() }, title = "Rewards & Offers") {
+        item { Text("Daily Cash", style = Wallet.LargeTitle, modifier = Modifier.padding(start = 4.dp, top = 8.dp)) }
+        item {
+            GroupCard {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Earned in $year", style = Wallet.Footnote)
+                    Text("+" + Fmt.money(a.yearCash), fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Wallet.Text)
+                    Text("Lifetime +" + Fmt.money(a.tx.sumOf { it.dailyCash }), style = Wallet.Subhead.copy(color = Wallet.Secondary))
+                }
+            }
+        }
+        item {
+            GroupCard {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("How Daily Cash works", style = Wallet.Headline)
+                    Text("3% at select merchants with Apple Pay, 2% with Apple Pay, 1% with the physical card or card number. It's added to your Savings or Apple Cash every day.",
+                        style = Wallet.Subhead.copy(color = Wallet.Secondary))
+                    if (!a.yearCashKnown) Text("Your imported data doesn't include payment method, so Daily Cash can't be calculated here. Sign in to sync it.",
+                        style = Wallet.Footnote.copy(color = Wallet.Orange))
+                }
+            }
+        }
+        if (byMonth.isNotEmpty()) {
+            item { SectionHeader("By Month") }
+            item {
+                GroupCard {
+                    byMonth.forEachIndexed { i, (m, v) ->
+                        ListRow(Fmt.month(m), trailing = { Text("+" + Fmt.money(v), style = Wallet.Body) }, showChevron = false, divider = i != byMonth.lastIndex)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CardInfoScreen(vm: AppViewModel) {
+    val a = rememberAnalytics(vm)
+    val s = a.data.summary
+    WalletPage(onBack = { vm.back() }, title = "Card Information") {
+        item { CardArt(emptyMap(), s.lastFour, Modifier.padding(top = 4.dp)) }
+        item {
+            GroupCard {
+                ListRow("Card Number", s.lastFour?.let { "•••• $it" } ?: "Not available", showChevron = false)
+                ListRow("Cardholder", s.holderName ?: "—", showChevron = false)
+                ListRow("Data Source", a.data.source.label, showChevron = false, divider = false)
+            }
+        }
+        item {
+            FootnoteText("The full virtual card number, expiration and security code are only shown by Apple's Wallet app on your iPhone. " +
+                "This app never stores or displays them.")
+        }
+        item {
+            GroupCard { ListRow("Open card.apple.com", titleColor = Wallet.Blue, divider = false, onClick = { vm.go(Screen.Web()) }) }
+        }
+    }
+}
