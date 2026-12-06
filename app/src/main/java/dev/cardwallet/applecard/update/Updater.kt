@@ -73,7 +73,7 @@ object Updater {
     private const val PREFS = "updater"
     private const val KEY_LAST_CHECK = "last_check"
     private const val KEY_BETAS = "include_betas"
-    private const val AUTO_INTERVAL_MS = 6 * 60 * 60 * 1000L
+    private const val AUTO_INTERVAL_MS = 15 * 60 * 1000L
 
     /** The update sheet is showing (opened automatically for a new version, or from Account Details). */
     val sheetOpen = MutableStateFlow(false)
@@ -107,22 +107,28 @@ object Updater {
     fun includeBetas(ctx: Context) = ctx.getSharedPreferences(PREFS, 0).getBoolean(KEY_BETAS, true)
     fun setIncludeBetas(ctx: Context, v: Boolean) = ctx.getSharedPreferences(PREFS, 0).edit().putBoolean(KEY_BETAS, v).apply()
 
-    /** Quiet check on launch, at most every few hours. */
+    /**
+     * Quiet check whenever the app comes to the foreground: always on a fresh launch (nothing is known
+     * yet in this process), otherwise at most every 15 minutes.
+     */
     suspend fun autoCheck(ctx: Context) {
         val last = ctx.getSharedPreferences(PREFS, 0).getLong(KEY_LAST_CHECK, 0)
-        if (System.currentTimeMillis() - last < AUTO_INTERVAL_MS) return
+        val known = _state.value !is UpdateState.Idle
+        if (known && System.currentTimeMillis() - last < AUTO_INTERVAL_MS) return
         check(ctx, quiet = true)
     }
 
     suspend fun check(ctx: Context, quiet: Boolean = false) {
-        if (_state.value is UpdateState.Downloading || _state.value is UpdateState.Installing) return
-        _state.value = UpdateState.Checking
+        val before = _state.value
+        if (before is UpdateState.Downloading || before is UpdateState.Installing || before is UpdateState.Checking) return
+        // A quiet check keeps showing a found update while it looks again (the home Update button stays put).
+        if (!(quiet && before is UpdateState.Available)) _state.value = UpdateState.Checking
         val result = runCatching { withContext(Dispatchers.IO) { fetchLatest(includeBetas(ctx)) } }
         // Only a successful check counts: a failed one (offline, no signal yet) is retried next time.
         if (result.isSuccess) ctx.getSharedPreferences(PREFS, 0).edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
         _state.value = result.fold(
             onSuccess = { r -> if (r != null && r.version > AppVersion.current) UpdateState.Available(r) else UpdateState.UpToDate(System.currentTimeMillis()) },
-            onFailure = { if (quiet) UpdateState.Idle else UpdateState.Failed("Couldn't check for updates (${it.message ?: "network error"})") },
+            onFailure = { if (quiet) (before as? UpdateState.Available ?: UpdateState.Idle) else UpdateState.Failed("Couldn't check for updates (${it.message ?: "network error"})") },
         )
     }
 

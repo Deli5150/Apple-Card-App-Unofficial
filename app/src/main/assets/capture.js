@@ -236,7 +236,7 @@
     }
     return ranges.reverse().reduce(function (p, r, i) {
       return p.then(function () {
-        send({ kind: 'sync-progress', step: 'Transactions ' + r[0].getFullYear(), done: i, total: ranges.length });
+        send({ kind: 'sync-progress', step: 'Reading transactions from ' + r[0].getFullYear(), pct: 0.55 + 0.4 * i / ranges.length });
         return fetchRange(r).then(function (lines) { take(lines, r); }).catch(function (e) {
           log('Transactions ' + label(r), false, (e && e.message) + '; retrying in 3-month pieces');
           return quarters(r).reduce(function (q, part) {
@@ -455,10 +455,13 @@
     // Give the page a moment to finish its own start-up requests (they also feed the app).
     setTimeout(function () {
       log('Session', !!sessionId(), sessionId() ? 'session header found' : 'no session header; using cookies');
+      var prog = function (pct, name) { send({ kind: 'sync-progress', step: name, pct: pct }); };
+      prog(0.15, 'Reading your balance');
       step('Account', api('users/accounts/' + id))
-        .then(function () { return step('Statements', api('users/accounts/' + id + '/statements')); })
-        .then(function () { return step('Scheduled payments', api('users/accounts/' + id + '/payments')); })
+        .then(function () { prog(0.25, 'Reading statements'); return step('Statements', api('users/accounts/' + id + '/statements')); })
+        .then(function () { prog(0.35, 'Reading payments'); return step('Scheduled payments', api('users/accounts/' + id + '/payments')); })
         .then(function () {
+          prog(0.45, 'Reading Savings');
           return step('Savings', api('savings/users/accounts/').then(function (list) {
             var ids = ((list && list.accounts) || []).map(function (x) { return (x.account || x).accountId; }).filter(Boolean);
             return ids.reduce(function (p, sid) {
@@ -467,7 +470,7 @@
             }, Promise.resolve());
           }));
         })
-        .then(function () { return exportAll(id).catch(function (e) { errors.push('export: ' + e.message); log('Transactions', false, e.message); return { failed: 1 }; }); })
+        .then(function () { prog(0.55, 'Reading transactions'); return exportAll(id).catch(function (e) { errors.push('export: ' + e.message); log('Transactions', false, e.message); return { failed: 1 }; }); })
         .then(function (r) {
           state.syncing = false; state.synced = true;
           send({ kind: 'sync-done', errors: errors, exportFailures: (r && r.failed) || 0 });

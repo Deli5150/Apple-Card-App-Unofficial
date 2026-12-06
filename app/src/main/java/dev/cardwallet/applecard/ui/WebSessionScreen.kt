@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +59,7 @@ import dev.cardwallet.applecard.AppViewModel
 import dev.cardwallet.applecard.BuildConfig
 import dev.cardwallet.applecard.Screen
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 const val CARD_ORIGIN = "https://card.apple.com"
@@ -74,7 +76,7 @@ sealed interface WebEvent {
     data object SyncStarted : WebEvent
     /** Apple accepted the sign-in and the page can read your account. */
     data object SignedIn : WebEvent
-    data class Progress(val step: String) : WebEvent
+    data class Progress(val step: String, val pct: Float = -1f) : WebEvent
     data class Done(val partial: Boolean) : WebEvent
     /** Amount filled in and Apple's "Confirm and Authorize Payment" screen is open; [review] is what it says. */
     data class PayReady(val amount: String, val review: PaymentReview) : WebEvent
@@ -169,7 +171,7 @@ fun createCardWebView(
                         o.optString("detail").takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty())
                     "signed-in" -> { vm.repo.addReport("✓ Signed in"); vm.markSynced(); onEvent(WebEvent.SignedIn) }
                     "sync-start" -> { vm.repo.addReport("✓ Signed in — syncing"); onEvent(WebEvent.SyncStarted) }
-                    "sync-progress" -> onEvent(WebEvent.Progress(o.optString("step")))
+                    "sync-progress" -> onEvent(WebEvent.Progress(o.optString("step"), o.optDouble("pct", -1.0).toFloat()))
                     "csv-sync" -> vm.importSyncedCsv(o.optString("body"), o.optBoolean("complete"))
                     "csv" -> vm.importCsv(o.optString("body"))
                     "sync-done" -> {
@@ -340,7 +342,13 @@ fun LiveSync(vm: AppViewModel) {
     var webView by remember { mutableStateOf<WebView?>(null) }
     var ready by remember { mutableStateOf(false) }
     val full = remember { vm.wantsFullSync() }
+    val scope = rememberCoroutineScope()
+    fun bump(p: Float, step: String? = null) {
+        if (p > vm.syncProgress.floatValue) vm.syncProgress.floatValue = p.coerceAtMost(1f)
+        if (step != null) vm.syncStep.value = step
+    }
     DisposableEffect(Unit) {
+        vm.syncProgress.floatValue = 0.02f; vm.syncStep.value = "Connecting"
         vm.backgroundSyncing.value = true
         onDispose {
             vm.backgroundSyncing.value = false
@@ -364,13 +372,16 @@ fun LiveSync(vm: AppViewModel) {
     AndroidView(
         modifier = Modifier.size(1.dp).alpha(0f),
         factory = {
-            createCardWebView(ctx, vm, "", background = true, light = !full, onEvent = { e ->
+            createCardWebView(ctx, vm, "", background = true, light = !full, onProgress = { bump(it / 1000f) }, onEvent = { e ->
                 when (e) {
                     WebEvent.SignInShown -> { ready = false; vm.endBackgroundSync(needsSignIn = true) }
+                    WebEvent.SignedIn, WebEvent.SyncStarted -> bump(0.12f, "Signed in")
+                    is WebEvent.Progress -> if (e.pct >= 0) bump(e.pct, e.step)
                     is WebEvent.Done -> {
                         if (full && !e.partial) vm.markFullSync()
-                        vm.endBackgroundSync(needsSignIn = false)
+                        bump(1f, "Done")
                         ready = true
+                        scope.launch { delay(500); vm.endBackgroundSync(needsSignIn = false) }
                     }
                     else -> {}
                 }

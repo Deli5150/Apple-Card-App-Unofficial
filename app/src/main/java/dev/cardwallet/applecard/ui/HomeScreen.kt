@@ -104,11 +104,7 @@ fun HomeScreen(vm: AppViewModel, onExit: () -> Unit) {
                 Text("Sign In", color = Wallet.Blue, fontSize = 16.sp)
             }
         } else if (vm.backgroundSyncing.value) item {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                androidx.compose.material3.CircularProgressIndicator(Modifier.size(14.dp), color = Wallet.Secondary, strokeWidth = 2.dp)
-                Spacer(Modifier.width(8.dp))
-                Text("Updating from card.apple.com…", style = Wallet.Footnote)
-            }
+            SyncProgressCard(vm.syncProgress.floatValue, vm.syncStep.value)
         } else if (data.source != DataSource.NONE && data.lastSyncEpoch != null) item {
             Text("Updated ${Fmt.relative(data.lastSyncEpoch).lowercase()}", style = Wallet.Footnote, modifier = Modifier.padding(start = 4.dp))
         }
@@ -322,5 +318,23 @@ private fun MissingTransactionsCard(vm: AppViewModel) {
             modifier = Modifier.padding(top = 12.dp).clickable {
                 clipboard.setText(androidx.compose.ui.text.AnnotatedString(report.joinToString("\n"))); vm.say("Sync report copied")
             })
+    }
+}
+
+/** While the app reads your account after you sign in or open it: a progress bar with the current step. */
+@Composable
+private fun SyncProgressCard(progress: Float, step: String) {
+    val shown by androidx.compose.animation.core.animateFloatAsState(progress, androidx.compose.animation.core.tween(450), label = "sync")
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Wallet.Surface).padding(horizontal = 14.dp, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Updating from card.apple.com", style = Wallet.Subhead, modifier = Modifier.weight(1f))
+            Text("${(shown * 100).toInt()}%", style = Wallet.Footnote)
+        }
+        androidx.compose.material3.LinearProgressIndicator(
+            progress = { shown },
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).height(6.dp).clip(CircleShape),
+            color = Wallet.Blue, trackColor = Wallet.Bg, drawStopIndicator = {}, gapSize = 0.dp,
+        )
+        if (step.isNotBlank()) Text(step, style = Wallet.Footnote)
     }
 }

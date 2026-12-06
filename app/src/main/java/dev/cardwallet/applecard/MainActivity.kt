@@ -78,7 +78,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        // Look for app updates whenever the app comes to the foreground (at most every few hours).
+        // Look for app updates whenever the app comes to the foreground (always on launch, then every 15 minutes).
         lifecycleScope.launch { dev.cardwallet.applecard.update.Updater.autoCheck(applicationContext) }
         if (vm.loaded.value && vm.repo.settings.value.biometricLock && !unlocked.value) authenticate()
         vm.foreground.value = true
@@ -116,6 +116,13 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit) {
     val screen = vm.current
     if (vm.liveSyncActive) dev.cardwallet.applecard.ui.LiveSync(vm)
     dev.cardwallet.applecard.ui.UpdateSheetHost()
+    // While the app stays open, keep looking for new releases so the Update button shows up on its own.
+    if (vm.foreground.value) LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(15 * 60 * 1000L)
+            dev.cardwallet.applecard.update.Updater.autoCheck(context.applicationContext)
+        }
+    }
     dev.cardwallet.applecard.ui.LogoLoader.enabled = vm.repo.settings.collectAsState().value.showLogos
     AnimatedContent(
         targetState = screen,

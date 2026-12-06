@@ -51,6 +51,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The first refresh after opening the app is running (the home screen says "Updating…"). */
     val backgroundSyncing = mutableStateOf(false)
+    /** How far that refresh has got (0…1) and what it's reading now, for the home screen's progress bar. */
+    val syncProgress = androidx.compose.runtime.mutableFloatStateOf(0f)
+    val syncStep = mutableStateOf("")
     /** Apple ended the saved session; the home screen asks you to sign in again. */
     val needsSignIn = mutableStateOf(false)
     /** The app is on screen. Live sync only runs then. */
