@@ -113,6 +113,8 @@ object LiveExtractor {
                 startEpoch = summary?.optString("startDate")?.takeIf { it.isNotBlank() }?.let { parseDate(it) },
                 endEpoch = summary?.let { (it.optString("currentEndDate").ifBlank { it.optString("originalEndDate") }) }?.takeIf { it.isNotBlank() }?.let { parseDate(it) },
                 nextDueEpoch = nextDue,
+                imageUrl = product?.optJSONObject("icon")?.let { ic -> ic.optString("3x").ifBlank { ic.optString("2x") } }
+                    ?.takeIf { it.startsWith("https://") },
             )
         }
     }

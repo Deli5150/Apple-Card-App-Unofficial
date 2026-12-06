@@ -226,13 +226,15 @@ data class InstallmentPlan(
     val startEpoch: Long?,
     val endEpoch: Long?,
     val nextDueEpoch: Long?,
+    /** Product picture from Apple's own data (e.g. the Mac mini), when provided. */
+    val imageUrl: String? = null,
 ) {
     val active: Boolean get() = state.equals("active", true) || state.equals("initiated", true)
 
     fun toJson() = JSONObject().put("id", id).put("n", name).put("st", state).put("t", total).apply {
         merchant?.let { put("m", it) }; remaining?.let { put("r", it) }; monthly?.let { put("mo", it) }
         paidToDate?.let { put("p", it) }; months?.let { put("d", it) }; startEpoch?.let { put("s", it) }
-        endEpoch?.let { put("e", it) }; nextDueEpoch?.let { put("nd", it) }
+        endEpoch?.let { put("e", it) }; nextDueEpoch?.let { put("nd", it) }; imageUrl?.let { put("img", it) }
     }
     companion object {
         private fun JSONObject.d(k: String) = if (has(k)) getDouble(k) else null
@@ -240,6 +242,7 @@ data class InstallmentPlan(
         fun fromJson(o: JSONObject) = InstallmentPlan(
             o.getString("id"), o.optString("n"), o.optString("m").ifEmpty { null }, o.optString("st"), o.getDouble("t"),
             o.d("r"), o.d("mo"), o.d("p"), if (o.has("d")) o.getInt("d") else null, o.l("s"), o.l("e"), o.l("nd"),
+            o.optString("img").ifEmpty { null },
         )
     }
 }

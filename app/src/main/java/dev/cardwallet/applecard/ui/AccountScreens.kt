@@ -83,6 +83,17 @@ fun AccountScreen(vm: AppViewModel) {
                     divider = false, onClick = { limitDialog = true })
             }
         }
+        item { SectionHeader("Appearance") }
+        item {
+            GroupCard {
+                ListRow("Merchant Logos", "Looks up each merchant's logo by its website name. No amounts or dates are sent.",
+                    showChevron = false, divider = false,
+                    trailing = {
+                        Switch(settings.showLogos, { vm.updateSettings(settings.copy(showLogos = it)) },
+                            colors = SwitchDefaults.colors(checkedTrackColor = Wallet.Green))
+                    })
+            }
+        }
         item { SectionHeader("Security") }
         item {
             GroupCard {

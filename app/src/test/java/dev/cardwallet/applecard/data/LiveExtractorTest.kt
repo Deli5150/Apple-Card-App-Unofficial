@@ -74,6 +74,13 @@ class LiveExtractorTest {
         assertEquals(-100.0, tx.first { it.merchant == "Payment" }.amount, 0.001)
     }
 
+    @Test fun csvWordyDatesAndShapeReport() {
+        val ok = CsvImporter.parse("Date,Merchant,Amount\n\"Dec 5, 2026\",Coffee,4.50\n\"December 4, 2026 10:31 AM\",Tea,3.00\n")
+        assertEquals(listOf(LocalDate.of(2026, 12, 5), LocalDate.of(2026, 12, 4)), ok.map { it.date })
+        val err = runCatching { CsvImporter.parse("Date,Merchant,Amount\nyesterday,Coffee Shop,4.50\n") }.exceptionOrNull()!!
+        assertTrue(err.message!!.contains("First row looks like: aaaaaaaaa,aaaaaa aaaa,9.99"))
+    }
+
     @Test fun accountListGivesFirstName() {
         val body = """{"userInfo":{"firstName":"Sam","lastName":"Lee","fullName":"Sam Lee"},"accounts":[{"account":{"accountId":"A1","lastUpdatedDate":"2026-12-05","status":"active"},"iosDeviceProvisioned":true}]}"""
         assertEquals("Sam", LiveExtractor.extract(api + "users/accounts/", body)!!.summary.holderName)

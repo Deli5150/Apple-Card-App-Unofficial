@@ -18,6 +18,9 @@ data class Capture(val epochMillis: Long, val url: String, val body: String, val
  * in the manifest), and nothing is sent anywhere except to card.apple.com by the sign-in WebView.
  */
 class Repository(private val context: Context) {
+    /** Every read-modify-write of the card data goes through this, so concurrent updates can't overwrite each other. */
+    private val writeLock = kotlinx.coroutines.sync.Mutex()
+
     private val file = File(context.filesDir, "card_data.json")
     private val settingsFile = File(context.filesDir, "settings.json")
     private val reportFile = File(context.filesDir, "sync_report.txt")
@@ -53,13 +56,13 @@ class Repository(private val context: Context) {
     private val _settings = MutableStateFlow(Settings())
     val settings: StateFlow<Settings> = _settings.asStateFlow()
 
-    data class Settings(val creditLimitOverride: Double? = null, val biometricLock: Boolean = false)
+    data class Settings(val creditLimitOverride: Double? = null, val biometricLock: Boolean = false, val showLogos: Boolean = true)
 
     suspend fun load() = withContext(Dispatchers.IO) {
         _report.value = runCatching { reportFile.readLines() }.getOrDefault(emptyList())
         _settings.value = runCatching {
             val o = JSONObject(settingsFile.readText())
-            Settings(if (o.has("cl")) o.getDouble("cl") else null, o.optBoolean("bio"))
+            Settings(if (o.has("cl")) o.getDouble("cl") else null, o.optBoolean("bio"), o.optBoolean("logos", true))
         }.getOrDefault(Settings())
         // Data saved by older versions (schema < 2) came from a guessing parser and may be wrong: drop it.
         _data.value = runCatching {
@@ -79,7 +82,7 @@ class Repository(private val context: Context) {
 
     suspend fun updateSettings(s: Settings) = withContext(Dispatchers.IO) {
         _settings.value = s
-        settingsFile.writeText(JSONObject().apply { s.creditLimitOverride?.let { put("cl", it) }; put("bio", s.biometricLock) }.toString())
+        settingsFile.writeText(JSONObject().apply { s.creditLimitOverride?.let { put("cl", it) }; put("bio", s.biometricLock); put("logos", s.showLogos) }.toString())
     }
 
     /**
@@ -89,6 +92,11 @@ class Repository(private val context: Context) {
      */
     suspend fun importCsv(text: String, fullHistory: Boolean = false): Int {
         val parsed = withContext(Dispatchers.Default) { CsvImporter.parse(text) }
+        writeLock.lock()
+        try { return importParsed(parsed, fullHistory) } finally { writeLock.unlock() }
+    }
+
+    private suspend fun importParsed(parsed: List<Transaction>, fullHistory: Boolean): Int {
         val cur = _data.value
         val base = if (cur.source == DataSource.NONE) CardData(source = DataSource.CSV) else cur
         val merged = if (fullHistory || parsed.isEmpty()) parsed else {
@@ -109,6 +117,11 @@ class Repository(private val context: Context) {
         val result = withContext(Dispatchers.Default) { runCatching { LiveExtractor.extract(url, body) }.getOrNull() }
         _captures.value = (listOf(Capture(System.currentTimeMillis(), url, body.take(200_000), result != null)) + _captures.value).take(60)
         result ?: return
+        writeLock.lock()
+        try { applyLive(result) } finally { writeLock.unlock() }
+    }
+
+    private suspend fun applyLive(result: LiveExtractor.Result) {
         val cur = _data.value
         val base = if (cur.source == DataSource.NONE) CardData(source = DataSource.LIVE) else cur
         val statements = (base.statements.associateBy { it.year * 100 + it.month } +

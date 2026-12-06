@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -77,7 +78,7 @@ fun HomeScreen(vm: AppViewModel, onExit: () -> Unit) {
 
     WalletPage(
         onBack = onExit,
-        closeIcon = true,
+        leading = { QuickUpdateButton() },
         trailing = {
             PillGroup {
                 PillIcon(Icons.Default.CreditCard, "Card information") { vm.go(Screen.CardInfo) }
@@ -121,6 +122,9 @@ fun HomeScreen(vm: AppViewModel, onExit: () -> Unit) {
                 Text("Import exported transactions instead", color = Wallet.Blue, fontSize = 15.sp,
                     modifier = Modifier.padding(top = 12.dp).clickable { vm.go(Screen.Account) })
             }
+        }
+        if (data.source == DataSource.LIVE && data.transactions.isEmpty() && !vm.backgroundSyncing.value) item {
+            MissingTransactionsCard(vm)
         }
         item { Tiles(vm, a) }
         item {
@@ -266,5 +270,55 @@ private fun MoreMenu(vm: AppViewModel, a: Analytics, onDismiss: () -> Unit) {
             item(Icons.Default.AttachMoney, "Statements") { vm.go(Screen.Balance) }
             item(Icons.Default.Info, "Account Details") { vm.go(Screen.Account) }
         }
+    }
+}
+
+
+/** Top-left of the home screen: a quick Update pill, only while a newer version is available. */
+@Composable
+private fun QuickUpdateButton() {
+    val state by dev.cardwallet.applecard.update.Updater.state.collectAsState()
+    val release = when (val st = state) {
+        is dev.cardwallet.applecard.update.UpdateState.Available -> st.release
+        is dev.cardwallet.applecard.update.UpdateState.Downloading -> st.release
+        is dev.cardwallet.applecard.update.UpdateState.Installing -> st.release
+        else -> null
+    }
+    androidx.compose.animation.AnimatedVisibility(release != null,
+        enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.8f),
+        exit = androidx.compose.animation.fadeOut()) {
+        Row(
+            Modifier.height(44.dp).shadow(8.dp, CircleShape).clip(CircleShape).background(Wallet.Blue)
+                .clickable { dev.cardwallet.applecard.update.Updater.sheetOpen.value = true }.padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.SystemUpdate, null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Update", color = androidx.compose.ui.graphics.Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+/** Shown when you're signed in but no transactions came through: a fallback and the diagnostics. */
+@Composable
+private fun MissingTransactionsCard(vm: AppViewModel) {
+    val report by vm.repo.report.collectAsState()
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val problem = report.lastOrNull { it.startsWith("✗") }
+    Column(Modifier.fillMaxWidth().clip(GroupShape).background(Wallet.Surface).padding(16.dp)) {
+        Text("Transactions Haven’t Loaded", style = Wallet.Headline)
+        Text(
+            "Your balance synced, but Apple's transaction export didn't come through." +
+                (problem?.let { "\nLast problem: ${it.removePrefix("✗ ")}" } ?: ""),
+            style = Wallet.Footnote, modifier = Modifier.padding(top = 4.dp),
+        )
+        Spacer(Modifier.height(12.dp))
+        PrimaryButton("Get Transactions", Modifier.fillMaxWidth()) {
+            vm.go(Screen.Web("/statements", "Get Transactions", "Tap Export Transactions, choose CSV and the dates you want, then Export"))
+        }
+        if (report.isNotEmpty()) Text("Copy Sync Report", color = Wallet.Blue, fontSize = 15.sp,
+            modifier = Modifier.padding(top = 12.dp).clickable {
+                clipboard.setText(androidx.compose.ui.text.AnnotatedString(report.joinToString("\n"))); vm.say("Sync report copied")
+            })
     }
 }

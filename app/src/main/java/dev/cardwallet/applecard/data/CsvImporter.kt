@@ -34,7 +34,8 @@ object CsvImporter {
         if (iDate < 0 || (iAmount < 0 && iDebit < 0)) {
             throw CsvFormatException("This doesn't look like an Apple Card export (columns: ${header.joinToString()}).")
         }
-        return rows.drop(headerIdx + 1).mapIndexedNotNull { idx, r ->
+        val body = rows.drop(headerIdx + 1)
+        val out = body.mapIndexedNotNull { idx, r ->
             fun at(i: Int) = if (i in r.indices) r[i].trim() else ""
             val date = parseDate(at(iDate)) ?: parseDate(at(iClear)) ?: return@mapIndexedNotNull null
             val amount = (if (iAmount >= 0) parseMoney(at(iAmount)) else null)
@@ -71,6 +72,13 @@ object CsvImporter {
                 source = "csv",
             )
         }.sortedByDescending { it.epochMillis }
+        if (out.isEmpty() && body.isNotEmpty()) {
+            // Explain the format without revealing anything: digits → 9, letters → a.
+            val shape = body.first().joinToString(",").map { c -> when { c.isDigit() -> '9'; c.isLetter() -> 'a'; else -> c } }
+                .joinToString("").take(140)
+            throw CsvFormatException("0 of ${body.size} rows readable. Columns: ${header.joinToString()}. First row looks like: $shape")
+        }
+        return out
     }
 
     /** Apple's known 3% partners can be recognised by name; everything else is left unknown. */
@@ -83,12 +91,19 @@ object CsvImporter {
     private fun prettify(s: String): String =
         if (s.length > 3 && s == s.uppercase()) s.lowercase().split(' ').joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } } else s
 
-    private val dateFormats = listOf("MM/dd/yyyy", "M/d/yyyy", "yyyy-MM-dd", "MM/dd/yy", "M/d/yy").map { DateTimeFormatter.ofPattern(it) }
+    private val dateFormats = listOf("MM/dd/yyyy", "M/d/yyyy", "yyyy-MM-dd", "yyyy/MM/dd", "MM/dd/yy", "M/d/yy", "MM-dd-yyyy", "yyyyMMdd")
+        .map { DateTimeFormatter.ofPattern(it) }
+    private val wordyFormats = listOf("MMM d, yyyy", "MMMM d, yyyy", "MMM d yyyy", "d MMM yyyy", "EEE, MMM d, yyyy")
+        .map { DateTimeFormatter.ofPattern(it, java.util.Locale.US) }
 
     fun parseDate(s: String): LocalDate? {
         if (s.isBlank()) return null
         // "12/05/2026", "2026-12-05", "12/05/2026 10:31 AM", "2026-12-05T10:31:00Z"
-        val d = s.trim().trim('"').split(' ', 'T').first()
+        val t = s.trim().trim('"')
+        // "Dec 5, 2026" / "December 5, 2026 10:31 AM": try month-name formats on the leading part first
+        val wordy = Regex("""^([A-Za-z]{3,9},? )?[A-Za-z]{3,9}\.? \d{1,2},? \d{4}|^\d{1,2} [A-Za-z]{3,9} \d{4}""").find(t)?.value?.replace(".", "")
+        if (wordy != null) for (f in wordyFormats) runCatching { return LocalDate.parse(wordy, f) }
+        val d = t.split(' ', 'T').first()
         for (f in dateFormats) runCatching { return LocalDate.parse(d, f) }
         return null
     }

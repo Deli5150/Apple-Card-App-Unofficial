@@ -232,7 +232,7 @@ private fun PlanRow(p: dev.cardwallet.applecard.data.InstallmentPlan, divider: B
     val progress = if (p.total > 0) (paid / p.total).toFloat().coerceIn(0f, 1f) else 0f
     Column {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            MerchantIcon(p.name, dev.cardwallet.applecard.data.Category.SHOPPING, size = 44.dp)
+            MerchantIcon(p.merchant ?: p.name, dev.cardwallet.applecard.data.Category.SHOPPING, size = 44.dp, imageUrl = p.imageUrl)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(p.name, style = Wallet.Headline, maxLines = 1)

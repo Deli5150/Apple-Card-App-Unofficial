@@ -191,20 +191,45 @@
     }
     var header = null, rows = [], failed = 0;
     // newest first, so a partial failure still yields recent activity
+    function label(r) { return r[0].toISOString().slice(0, 10) + '…' + r[1].toISOString().slice(0, 10); }
+    function fetchRange(r) {
+      return api('users/accounts/' + id + '/exportTransactionData', {
+        method: 'POST',
+        body: JSON.stringify({ fileFormat: 'csv', beginDate: stamp(r[0], false), endDate: stamp(r[1], true) }),
+      }).then(function (res) {
+        if (!res || !res.transactionData) throw new Error('no transactionData in response (keys: ' + Object.keys(res || {}).join(',') + ')');
+        return b64ToText(res.transactionData).replace(/\r/g, '').split('\n').filter(function (l) { return l.trim().length; });
+      });
+    }
+    function take(lines, r) {
+      if (!lines.length) return;
+      if (!header) header = lines[0];
+      rows = rows.concat(lines.slice(1));
+      log('Transactions ' + label(r), true, (lines.length - 1) + ' rows; columns: ' + lines[0]);
+    }
+    // If Apple rejects a whole year, try it again in 3-month pieces.
+    function quarters(r) {
+      var out = [], cur = new Date(r[0]);
+      while (cur <= r[1]) {
+        var end = new Date(cur.getFullYear(), cur.getMonth() + 3, cur.getDate() - 1, 12);
+        if (end > r[1]) end = new Date(r[1]);
+        out.push([new Date(cur), end]);
+        cur = new Date(end.getFullYear(), end.getMonth(), end.getDate() + 1, 12);
+      }
+      return out;
+    }
     return ranges.reverse().reduce(function (p, r, i) {
       return p.then(function () {
         send({ kind: 'sync-progress', step: 'Transactions ' + r[0].getFullYear(), done: i, total: ranges.length });
-        return api('users/accounts/' + id + '/exportTransactionData', {
-          method: 'POST',
-          body: JSON.stringify({ fileFormat: 'csv', beginDate: stamp(r[0], false), endDate: stamp(r[1], true) }),
-        }).then(function (res) {
-          if (!res || !res.transactionData) { log('Transactions ' + r[0].getFullYear(), false, 'no transactionData in response (keys: ' + Object.keys(res || {}).join(',') + ')'); return; }
-          var lines = b64ToText(res.transactionData).replace(/\r/g, '').split('\n').filter(function (l) { return l.trim().length; });
-          if (!lines.length) return;
-          if (!header) header = lines[0];
-          rows = rows.concat(lines.slice(1));
-          log('Transactions ' + r[0].getFullYear(), true, (lines.length - 1) + ' rows; columns: ' + lines[0]);
-        }).catch(function (e) { failed++; log('Transactions ' + r[0].getFullYear(), false, e && e.message); });
+        return fetchRange(r).then(function (lines) { take(lines, r); }).catch(function (e) {
+          log('Transactions ' + label(r), false, (e && e.message) + '; retrying in 3-month pieces');
+          return quarters(r).reduce(function (q, part) {
+            return q.then(function () {
+              return fetchRange(part).then(function (lines) { take(lines, part); })
+                .catch(function (e2) { failed++; log('Transactions ' + label(part), false, e2 && e2.message); });
+            });
+          }, Promise.resolve());
+        });
       });
     }, Promise.resolve()).then(function () {
       if (header) send({ kind: 'csv-sync', complete: failed === 0, body: [header].concat(rows).join('\n') });

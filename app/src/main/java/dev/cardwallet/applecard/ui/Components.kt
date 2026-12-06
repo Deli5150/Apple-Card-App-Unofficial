@@ -101,6 +101,8 @@ fun WalletPage(
     listState: LazyListState = rememberLazyListState(),
     trailing: @Composable RowScope.() -> Unit = {},
     centerTop: (@Composable () -> Unit)? = null,
+    /** Replaces the back/close button (the home screen shows its update button there instead). */
+    leading: (@Composable () -> Unit)? = null,
     overlay: @Composable BoxScope.() -> Unit = {},
     content: LazyListScope.() -> Unit,
 ) {
@@ -125,7 +127,8 @@ fun WalletPage(
             Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CircleButton(if (closeIcon) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack, if (closeIcon) "Close" else "Back", onClick = onBack)
+            if (leading != null) leading()
+            else CircleButton(if (closeIcon) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack, if (closeIcon) "Close" else "Back", onClick = onBack)
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 when {
                     centerTop != null -> centerTop()
@@ -188,23 +191,40 @@ fun ListRow(
     }
 }
 
-/** Rounded-square tile used for merchants. Generated from the name — no third-party logos. */
+/**
+ * Merchant tile, Wallet-style: the merchant's logo when one is found, otherwise the category's
+ * icon on its colour (payments get the card's gradient). [imageUrl] overrides the lookup, e.g. an
+ * installment's product picture from Apple's own data.
+ */
 @Composable
-fun MerchantIcon(name: String, category: Category, type: TxType = TxType.PURCHASE, size: Dp = 40.dp) {
+fun MerchantIcon(name: String, category: Category, type: TxType = TxType.PURCHASE, size: Dp = 40.dp, imageUrl: String? = null) {
     val shape = RoundedCornerShape(size * 0.24f)
     val isPayment = type == TxType.PAYMENT || type == TxType.DAILY_CASH
+    val logo = if (isPayment) null
+        else imageUrl?.let { rememberRemoteImage(it) } ?: rememberMerchantLogo(dev.cardwallet.applecard.data.MerchantLogos.domainFor(name, type))
+    if (logo != null) {
+        Box(Modifier.size(size).clip(shape).background(Color.White), contentAlignment = Alignment.Center) {
+            androidx.compose.foundation.Image(logo, name, Modifier.fillMaxSize().padding(size * 0.12f),
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+        }
+        return
+    }
+    val glyph = if (isPayment) null else categoryIcon(category)
     val brush = when {
         isPayment -> Brush.linearGradient(listOf(Wallet.Yellow, Wallet.Orange, Wallet.Pink, Wallet.Purple))
-        name.equals("Apple", true) || name.startsWith("Apple ", true) -> Brush.linearGradient(listOf(Color(0xFF3A3A3C), Color(0xFF1C1C1E)))
+        glyph != null -> Brush.linearGradient(listOf(category.color, androidx.compose.ui.graphics.lerp(category.color, Color.Black, 0.18f)))
         else -> {
             val h = (name.lowercase().hashCode() and 0x7fffffff) % 360
-            val base = category.color
-            Brush.linearGradient(listOf(base, androidx.compose.ui.graphics.lerp(base, Color.hsv(h.toFloat(), 0.6f, 0.55f), 0.55f)))
+            Brush.linearGradient(listOf(Color.hsv(h.toFloat(), 0.45f, 0.62f), Color.hsv(h.toFloat(), 0.55f, 0.42f)))
         }
     }
     Box(Modifier.size(size).clip(shape).background(brush), contentAlignment = Alignment.Center) {
-        val letter = if (isPayment) "$" else name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "•"
-        Text(letter, color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.45f).sp)
+        when {
+            isPayment -> Text("$", color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.45f).sp)
+            glyph != null -> androidx.compose.material3.Icon(glyph, null, tint = Color.White, modifier = Modifier.size(size * 0.55f))
+            else -> Text(name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "•", color = Color.White,
+                fontWeight = FontWeight.Bold, fontSize = (size.value * 0.45f).sp)
+        }
     }
 }
 

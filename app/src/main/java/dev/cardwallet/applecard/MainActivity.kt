@@ -22,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -113,6 +114,7 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit) {
     val screen = vm.current
     if (vm.backgroundSyncing.value && vm.current !is Screen.Web) dev.cardwallet.applecard.ui.BackgroundSync(vm)
     dev.cardwallet.applecard.ui.UpdateSheetHost()
+    dev.cardwallet.applecard.ui.LogoLoader.enabled = vm.repo.settings.collectAsState().value.showLogos
     AnimatedContent(
         targetState = screen,
         transitionSpec = {
