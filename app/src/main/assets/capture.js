@@ -128,7 +128,9 @@
     var headers = { 'X-Request-Id': uuid() };
     if (sessionId()) headers['X-Session-Id'] = sessionId();
     if (state.headers['X-Conversation-Id']) headers['X-Conversation-Id'] = state.headers['X-Conversation-Id'];
-    if (opts.body) headers['Content-Type'] = 'application/json';
+    // No Content-Type: Apple's API only allows Authorization, X-Session-Id, X-SessionToken-Id, X-Request-Id,
+    // X-Conversation-Id and X-Client-Encryption-Key in cross-site requests (CORS). Adding Content-Type makes the
+    // browser block the request ("Failed to fetch"). card.apple.com itself sends the JSON body as plain text.
     return origFetch.call(window, API + path, { method: opts.method || 'GET', headers: headers, credentials: 'include', body: opts.body })
       .then(function (res) {
         if (!res.ok) {
