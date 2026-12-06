@@ -1,16 +1,80 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Icon A "Titanium Card": a tilted titanium card glowing in the spending colours. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <!-- a small titanium-white card with a spending-color glow -->
-    <path android:pathData="M30,38 h48 a6,6 0 0 1 6,6 v22 a6,6 0 0 1 -6,6 h-48 a6,6 0 0 1 -6,-6 v-22 a6,6 0 0 1 6,-6 z">
-        <aapt:attr xmlns:aapt="http://schemas.android.com/aapt" name="android:fillColor">
-            <gradient android:type="linear" android:startX="24" android:startY="38" android:endX="84" android:endY="72">
-                <item android:offset="0" android:color="#FFFFD60A" />
-                <item android:offset="0.45" android:color="#FFFF9F0A" />
-                <item android:offset="0.75" android:color="#FFFF6FB1" />
-                <item android:offset="1" android:color="#FFBF5AF2" />
-            </gradient>
-        </aapt:attr>
-    </path>
-    <path android:fillColor="#66FFFFFF" android:pathData="M30,38 h48 a6,6 0 0 1 6,6 v4 h-60 v-4 a6,6 0 0 1 6,-6 z" />
+
+    <!-- soft shadow under the card (a radial fade squashed into an ellipse) -->
+    <group android:pivotX="54" android:pivotY="67" android:scaleY="0.24">
+        <path android:pathData="M54,67m-31,0a31,31 0,1 1,62 0a31,31 0,1 1,-62 0">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="radial" android:centerX="54" android:centerY="67" android:gradientRadius="31">
+                    <item android:offset="0" android:color="#80000000" />
+                    <item android:offset="1" android:color="#00000000" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+
+    <group android:pivotX="54" android:pivotY="54" android:rotation="-14">
+        <clip-path android:pathData="M32.5,37.5h43a4.5,4.5 0,0 1,4.5 4.5v24a4.5,4.5 0,0 1,-4.5 4.5h-43a4.5,4.5 0,0 1,-4.5 -4.5v-24a4.5,4.5 0,0 1,4.5 -4.5z" />
+        <!-- titanium base -->
+        <path android:pathData="M28,37.5h52v33h-52z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="28" android:startY="37.5" android:endX="80" android:endY="70.5">
+                    <item android:offset="0" android:color="#FFFAFAFC" />
+                    <item android:offset="0.55" android:color="#FFE6E6EB" />
+                    <item android:offset="1" android:color="#FFF4F4F7" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- spending glows: shopping, food, entertainment, services -->
+        <path android:pathData="M28,37.5h52v33h-52z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="radial" android:centerX="42.6" android:centerY="58" android:gradientRadius="27">
+                    <item android:offset="0" android:color="#FFFFC21A" />
+                    <item android:offset="1" android:color="#00FFC21A" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M28,37.5h52v33h-52z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="radial" android:centerX="56.6" android:centerY="52.4" android:gradientRadius="24">
+                    <item android:offset="0" android:color="#FFF08A3C" />
+                    <item android:offset="1" android:color="#00F08A3C" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M28,37.5h52v33h-52z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="radial" android:centerX="70.6" android:centerY="49" android:gradientRadius="21.8">
+                    <item android:offset="0" android:color="#FFE264C9" />
+                    <item android:offset="1" android:color="#00E264C9" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M28,37.5h52v33h-52z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="radial" android:centerX="74.8" android:centerY="65.5" android:gradientRadius="19.6">
+                    <item android:offset="0" android:color="#FF8E63E8" />
+                    <item android:offset="1" android:color="#008E63E8" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- glassy sheen -->
+        <path android:pathData="M28,37.5h52v33h-52z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="28" android:startY="37.5" android:endX="80" android:endY="70.5">
+                    <item android:offset="0" android:color="#8CFFFFFF" />
+                    <item android:offset="0.45" android:color="#00FFFFFF" />
+                    <item android:offset="1" android:color="#26FFFFFF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+    <!-- fine light edge -->
+    <group android:pivotX="54" android:pivotY="54" android:rotation="-14">
+        <path android:strokeColor="#80FFFFFF" android:strokeWidth="0.6"
+            android:pathData="M32.5,37.5h43a4.5,4.5 0,0 1,4.5 4.5v24a4.5,4.5 0,0 1,-4.5 4.5h-43a4.5,4.5 0,0 1,-4.5 -4.5v-24a4.5,4.5 0,0 1,4.5 -4.5z" />
+    </group>
 </vector>
