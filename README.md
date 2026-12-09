@@ -1,13 +1,13 @@
-# Apple Card App (Unofficial)
+# AC Wallet (Unofficial)
 
 > **Unofficial.** Not made, endorsed or supported by Apple Inc. or the card's issuing bank. Apple Card is a trademark of Apple Inc.
 > This is a personal client that shows the data your own card.apple.com session provides.
 
 ## Install
-Download the latest `AppleCard-*.apk` from [Releases](../../releases) and open it on your phone (allow installs from your browser/files app when asked).
+Download the latest `ACWallet-*.apk` from [Releases](../../releases) and open it on your phone (allow installs from your browser/files app when asked).
 The app checks this repo for new releases and offers to install them (Account Details → App Updates; betas can be switched off there).
 
-A Wallet-style Android client for your Apple Card, built with Jetpack Compose.
+AC Wallet is a Wallet-style Android client for your Apple Card, built with Jetpack Compose.
 
 ## Getting your data in
 1. **Sign In & Sync** (••• → Sync, or Account Details): opens card.apple.com inside the app. You sign in on Apple's

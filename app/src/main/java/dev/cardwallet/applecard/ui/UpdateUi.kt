@@ -128,7 +128,7 @@ private fun UpdatePromptContent(release: ReleaseInfo, state: UpdateState, busy: 
         }
         Text("Update available", color = Wallet.Text, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(top = 10.dp))
         Text(
-            "See what’s new and get the latest version of Apple Card.", color = Wallet.Secondary, fontSize = 16.sp,
+            "See what’s new and get the latest version of AC Wallet.", color = Wallet.Secondary, fontSize = 16.sp,
             lineHeight = 22.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp),
         )
         Text(
@@ -166,7 +166,7 @@ private fun UpdatePromptContent(release: ReleaseInfo, state: UpdateState, busy: 
                 .clickable(enabled = !busy) {
                     message = null
                     if (!Updater.canInstall(ctx)) {
-                        message = "Allow Apple Card to install updates, then tap Update again."
+                        message = "Allow AC Wallet to install updates, then tap Update again."
                         Updater.openInstallPermissionSettings(ctx)
                     } else scope.launch { Updater.downloadAndInstall(ctx, release) }
                 },

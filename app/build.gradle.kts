@@ -21,8 +21,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Bump both for every release. versionCode must always increase.
-        versionCode = 18
-        versionName = "1.0.0"
+        versionCode = 19
+        versionName = "1.0.1"
         buildConfigField("String", "UPDATE_REPO", "\"Deli5150/Apple-Card-App-Unofficial\"")
     }
 

@@ -86,9 +86,9 @@ fun WelcomeSheetHost() {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             AppIconImage(Modifier.size(80.dp))
-            Text("Welcome to\nApple Card for Android", color = Wallet.Text, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold,
+            Text("Welcome to\nAC Wallet", color = Wallet.Text, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold,
                 textAlign = TextAlign.Center, lineHeight = 36.sp, modifier = Modifier.padding(top = 16.dp))
-            Text("Your Apple Card, in a wallet-style app on your Android phone.", style = Wallet.Subhead.copy(color = Wallet.Secondary),
+            Text("Your Apple Card, in a wallet-style app for Android.", style = Wallet.Subhead.copy(color = Wallet.Secondary),
                 textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
 
             Column(Modifier.fillMaxWidth().padding(top = 26.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {

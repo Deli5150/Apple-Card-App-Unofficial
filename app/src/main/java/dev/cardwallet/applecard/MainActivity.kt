@@ -98,7 +98,7 @@ class MainActivity : FragmentActivity() {
         val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) { unlocked.value = true }
         })
-        prompt.authenticate(BiometricPrompt.PromptInfo.Builder().setTitle("Unlock Apple Card").setAllowedAuthenticators(auth).build())
+        prompt.authenticate(BiometricPrompt.PromptInfo.Builder().setTitle("Unlock AC Wallet").setAllowedAuthenticators(auth).build())
     }
 }
 

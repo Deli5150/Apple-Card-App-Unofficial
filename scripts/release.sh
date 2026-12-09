@@ -21,15 +21,15 @@ APK=app/build/outputs/apk/release/app-release.apk
 BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
 "$BT/apksigner" verify "$APK"
 mkdir -p dist
-OUT="dist/AppleCard-$NAME.apk"
+OUT="dist/ACWallet-$NAME.apk"
 cp "$APK" "$OUT"
 
 PRE=(); [[ "$NAME" == *beta* ]] && PRE=(--prerelease)
 git tag -a "$TAG" -m "$TAG"
 git push origin HEAD "$TAG"
 if [[ -n "$NOTES" ]]; then
-  gh release create "$TAG" "$OUT" ${PRE[@]+"${PRE[@]}"} --title "Apple Card $NAME" --notes-file "$NOTES"
+  gh release create "$TAG" "$OUT" ${PRE[@]+"${PRE[@]}"} --title "AC Wallet $NAME" --notes-file "$NOTES"
 else
-  gh release create "$TAG" "$OUT" ${PRE[@]+"${PRE[@]}"} --title "Apple Card $NAME" --generate-notes
+  gh release create "$TAG" "$OUT" ${PRE[@]+"${PRE[@]}"} --title "AC Wallet $NAME" --generate-notes
 fi
 echo "Published $TAG"

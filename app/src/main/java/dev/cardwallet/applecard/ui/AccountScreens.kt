@@ -217,7 +217,7 @@ fun LockScreen(onUnlock: () -> Unit) {
             Icon(Icons.Default.Lock, null, tint = Wallet.Text, modifier = Modifier.size(34.dp))
         }
         Spacer(Modifier.height(16.dp))
-        Text("Apple Card is Locked", style = Wallet.Headline)
+        Text("AC Wallet is Locked", style = Wallet.Headline)
         Text("Tap to unlock", style = Wallet.Footnote)
     }
 }
