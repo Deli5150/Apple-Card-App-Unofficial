@@ -107,16 +107,8 @@ fun PayScreen(vm: AppViewModel) {
                 style = Wallet.Body.copy(color = Wallet.Secondary),
             )
             Spacer(Modifier.height(18.dp))
-            if (max <= 0.0) {
-                Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Nothing to pay right now", style = Wallet.Headline.copy(color = Wallet.Secondary))
-                        if (pending > 0.005) Text("${Fmt.money(pending)} is still pending", style = Wallet.Subhead.copy(color = Wallet.Secondary))
-                    }
-                }
-            } else {
-                PaymentRing(amount, max, statement, minimum, hasPending = pending > 0.005, onChange = { amount = it })
-            }
+            // With nothing payable yet the ring stays, grayed out and locked at $0.00.
+            PaymentRing(amount, max, statement, minimum, pending = pending, onChange = { amount = it })
             Spacer(Modifier.height(18.dp))
             val (heading, body) = when {
                 amount >= max - 0.005 && pending > 0.005 -> "Pay Your Available Balance" to "This pays everything that has posted. Pending purchases can be paid once they post."
@@ -178,12 +170,15 @@ fun PayScreen(vm: AppViewModel) {
 
 /** Circular amount picker: drag the knob around the ring. */
 @Composable
-private fun PaymentRing(amount: Double, max: Double, statement: Double, minimum: Double, hasPending: Boolean, onChange: (Double) -> Unit) {
-    val frac = (amount / max).toFloat().coerceIn(0f, 1f)
-    val stmtFrac = if (statement > 0) (statement / max).toFloat() else -1f
+private fun PaymentRing(amount: Double, max: Double, statement: Double, minimum: Double, pending: Double, onChange: (Double) -> Unit) {
+    val hasPending = pending > 0.005
+    val enabled = max > 0.0
+    val frac = if (enabled) (amount / max).toFloat().coerceIn(0f, 1f) else 0f
+    val stmtFrac = if (enabled && statement > 0) (statement / max).toFloat() else -1f
     var lastFrac by remember { mutableStateOf(frac) }
 
     fun colorFor(f: Float): Color = when {
+        !enabled -> Color(0xFF48484A)
         stmtFrac < 0 || f >= stmtFrac - 0.001f -> lerp(Color(0xFF9BE15D), Color(0xFF34C759), f)
         minimum > 0 && f < (minimum / max).toFloat() -> Color(0xFFFF453A)
         else -> lerp(Color(0xFFFF9F0A), Color(0xFFFFD60A), f / stmtFrac)
@@ -192,6 +187,7 @@ private fun PaymentRing(amount: Double, max: Double, statement: Double, minimum:
     Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
         Canvas(
             Modifier.fillMaxSize().pointerInput(max) {
+                if (!enabled) return@pointerInput
                 fun update(p: Offset) {
                     val c = Offset(size.width / 2f, size.height / 2f)
                     var ang = atan2(p.x - c.x, -(p.y - c.y)) // 0 at top, clockwise
@@ -235,7 +231,7 @@ private fun PaymentRing(amount: Double, max: Double, statement: Double, minimum:
             val ka = 2 * PI * frac - PI / 2
             val kp = Offset(c.x + r * cos(ka).toFloat(), c.y + r * sin(ka).toFloat())
             drawCircle(Color.Black.copy(alpha = 0.25f), stroke * 0.55f, kp + Offset(0f, 3f))
-            drawCircle(Color.White, stroke * 0.52f, kp)
+            drawCircle(if (enabled) Color.White else Color(0xFF8E8E93), stroke * 0.52f, kp)
             drawCircle(col, stroke * 0.36f, kp)
 
             // curved captions inside the ring
@@ -250,6 +246,8 @@ private fun PaymentRing(amount: Double, max: Double, statement: Double, minimum:
                 val innerB = inner - paint.textSize * 0.2f
                 val bottom = android.graphics.Path().apply { addArc(c.x - innerB, c.y - innerB, c.x + innerB, c.y + innerB, 160f, -140f) }
                 val caption = when {
+                    !enabled && hasPending -> "${Fmt.money(pending)} STILL PENDING"
+                    !enabled -> "NOTHING TO PAY RIGHT NOW"
                     stmtFrac < 0 || frac >= stmtFrac - 0.001f -> "NO INTEREST CHARGES"
                     else -> "INTEREST CHARGES MAY APPLY"
                 }
@@ -257,8 +255,9 @@ private fun PaymentRing(amount: Double, max: Double, statement: Double, minimum:
             }
         }
         Row(verticalAlignment = Alignment.Top) {
-            Text("$", color = Wallet.Text, fontSize = 28.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 8.dp))
-            Text(String.format(java.util.Locale.US, "%,.2f", amount), color = Wallet.Text, fontSize = min(56f, 380f / (amount.toLong().toString().length + 3)).sp, fontWeight = FontWeight.Medium)
+            val textColor = if (enabled) Wallet.Text else Wallet.Secondary
+            Text("$", color = textColor, fontSize = 28.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 8.dp))
+            Text(String.format(java.util.Locale.US, "%,.2f", amount), color = textColor, fontSize = min(56f, 380f / (amount.toLong().toString().length + 3)).sp, fontWeight = FontWeight.Medium)
         }
     }
 }
