@@ -49,6 +49,11 @@ class Analytics(val data: CardData, private val settings: Repository.Settings, p
     val totalBalance: Double = data.summary.totalBalance ?: (cardBalance + installmentBalance)
     val available: Double? = data.summary.availableCredit ?: creditLimit?.let { it - totalBalance }
     val balanceIsEstimate = data.summary.cardBalance == null
+    /** Purchases that haven't posted yet. They're part of the card balance but can't be paid until they post. */
+    val pendingBalance: Double = if (data.summary.cardBalance != null) max(0.0, data.summary.pendingPurchases ?: 0.0)
+        else tx.filter { it.pending && it.amount > 0 && it.type != TxType.INSTALLMENT }.sumOf { it.amount }
+    /** What card.apple.com lets you pay right now: the card balance without pending purchases. */
+    val payableBalance: Double = max(0.0, cardBalance - pendingBalance)
 
     private val monthStart = today.withDayOfMonth(1)
     private val sm = data.summary

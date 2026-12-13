@@ -26,6 +26,8 @@ sealed interface Screen {
     data object Recurring : Screen
     data object Installments : Screen
     data class Installment(val id: String) : Screen
+    /** Pay extra toward one installment plan. */
+    data class InstallmentPay(val id: String) : Screen
     data object Rewards : Screen
     data object CardInfo : Screen
     /** Pay [amount] inside the app (card.apple.com runs out of sight). */

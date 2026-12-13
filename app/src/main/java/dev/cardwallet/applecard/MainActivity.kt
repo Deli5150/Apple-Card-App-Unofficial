@@ -129,7 +129,8 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit) {
         targetState = screen,
         transitionSpec = {
             val forward = depth >= lastDepth
-            val modal = targetState is Screen.Pay || (initialState is Screen.Pay && !forward)
+            val modal = targetState is Screen.Pay || targetState is Screen.InstallmentPay ||
+                ((initialState is Screen.Pay || initialState is Screen.InstallmentPay) && !forward)
             if (modal) {
                 if (forward) slideInVertically(tween(320)) { it } + fadeIn() togetherWith fadeOut(tween(200))
                 else fadeIn(tween(200)) togetherWith slideOutVertically(tween(280)) { it } + fadeOut()
@@ -158,6 +159,7 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit) {
             Screen.Recurring -> RecurringScreen(vm)
             Screen.Installments -> InstallmentsScreen(vm)
             is Screen.Installment -> dev.cardwallet.applecard.ui.InstallmentDetailScreen(vm, s.id)
+            is Screen.InstallmentPay -> dev.cardwallet.applecard.ui.InstallmentPayScreen(vm, s.id)
             Screen.Rewards -> RewardsScreen(vm)
             Screen.CardInfo -> CardInfoScreen(vm)
             is Screen.Web -> WebSessionScreen(vm, s)

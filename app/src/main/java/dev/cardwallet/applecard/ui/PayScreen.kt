@@ -76,7 +76,10 @@ import kotlin.math.sin
 @Composable
 fun PayScreen(vm: AppViewModel) {
     val a = rememberAnalytics(vm)
-    val max = a.cardBalance
+    // Only what has posted can be paid; pending purchases are paid once they post.
+    // Extra toward installments is paid from the installment's own page.
+    val max = a.payableBalance
+    val pending = a.pendingBalance
     val statement = a.remainingStatement.coerceAtMost(max)
     val minimum = (a.data.summary.minimumPayment ?: 0.0).coerceAtMost(max)
     var amount by remember { mutableDoubleStateOf(if (statement > 0) statement else round(max * 0.48)) }
@@ -106,13 +109,17 @@ fun PayScreen(vm: AppViewModel) {
             Spacer(Modifier.height(18.dp))
             if (max <= 0.0) {
                 Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
-                    Text("Your card balance is $0.00", style = Wallet.Headline.copy(color = Wallet.Secondary))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Nothing to pay right now", style = Wallet.Headline.copy(color = Wallet.Secondary))
+                        if (pending > 0.005) Text("${Fmt.money(pending)} is still pending", style = Wallet.Subhead.copy(color = Wallet.Secondary))
+                    }
                 }
             } else {
-                PaymentRing(amount, max, statement, minimum, onChange = { amount = it })
+                PaymentRing(amount, max, statement, minimum, hasPending = pending > 0.005, onChange = { amount = it })
             }
             Spacer(Modifier.height(18.dp))
             val (heading, body) = when {
+                amount >= max - 0.005 && pending > 0.005 -> "Pay Your Available Balance" to "This pays everything that has posted. Pending purchases can be paid once they post."
                 amount >= max - 0.005 -> "Pay Your Full Balance" to "Paying your full card balance frees up all of your available credit."
                 amount >= statement - 0.005 && statement > 0 -> "Pay Your Statement Balance" to "Paying your statement balance in full means no interest charges this month."
                 statement > 0 && amount < statement -> "Interest May Apply" to "If you pay less than your statement balance, interest is charged on the remaining amount."
@@ -120,6 +127,13 @@ fun PayScreen(vm: AppViewModel) {
             }
             Text(heading, style = Wallet.Headline)
             Text(body, style = Wallet.Subhead.copy(color = Wallet.Secondary))
+            if (pending > 0.005 && max > 0.0) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "${Fmt.money(pending)} in pending purchases isn't included. To pay extra toward a monthly installment, open it from Monthly Installments.",
+                    style = Wallet.Footnote,
+                )
+            }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.clickable { vm.go(Screen.Web("", "Learn More", hint = "")) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Info, null, tint = Wallet.Blue, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
@@ -137,7 +151,7 @@ fun PayScreen(vm: AppViewModel) {
             "Pay ${Fmt.money(amount)}",
             Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(horizontal = 32.dp, vertical = 20.dp).fillMaxWidth(),
-            enabled = amount > 0,
+            enabled = amount > 0 && amount <= max + 0.005,
         ) { vm.go(Screen.Payment(amount)) }
     }
 
@@ -164,7 +178,7 @@ fun PayScreen(vm: AppViewModel) {
 
 /** Circular amount picker: drag the knob around the ring. */
 @Composable
-private fun PaymentRing(amount: Double, max: Double, statement: Double, minimum: Double, onChange: (Double) -> Unit) {
+private fun PaymentRing(amount: Double, max: Double, statement: Double, minimum: Double, hasPending: Boolean, onChange: (Double) -> Unit) {
     val frac = (amount / max).toFloat().coerceIn(0f, 1f)
     val stmtFrac = if (statement > 0) (statement / max).toFloat() else -1f
     var lastFrac by remember { mutableStateOf(frac) }
@@ -232,7 +246,7 @@ private fun PaymentRing(amount: Double, max: Double, statement: Double, minimum:
                 }
                 val inner = r - stroke * 0.95f
                 val top = android.graphics.Path().apply { addArc(c.x - inner, c.y - inner, c.x + inner, c.y + inner, 200f, 140f) }
-                canvas.nativeCanvas.drawTextOnPath("CARD BALANCE: ${Fmt.money(max)}", top, 0f, 0f, paint)
+                canvas.nativeCanvas.drawTextOnPath("${if (hasPending) "AVAILABLE TO PAY" else "CARD BALANCE"}: ${Fmt.money(max)}", top, 0f, 0f, paint)
                 val innerB = inner - paint.textSize * 0.2f
                 val bottom = android.graphics.Path().apply { addArc(c.x - innerB, c.y - innerB, c.x + innerB, c.y + innerB, 160f, -140f) }
                 val caption = when {

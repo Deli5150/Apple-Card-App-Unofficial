@@ -330,7 +330,9 @@ fun CardInfoScreen(vm: AppViewModel) {
 fun InstallmentDetailScreen(vm: AppViewModel, id: String) {
     val a = rememberAnalytics(vm)
     val p = a.data.installments.firstOrNull { it.id == id }
-    WalletPage(onBack = { vm.back() }, title = p?.name) {
+    WalletPage(onBack = { vm.back() }, title = p?.name, trailing = {
+        if (p?.active == true) PrimaryButton("Pay More", Modifier.height(40.dp)) { vm.go(Screen.InstallmentPay(p.id)) }
+    }) {
         if (p == null) { item { Text("Plan not found", style = Wallet.Headline) }; return@WalletPage }
         val paid = p.paidToDate ?: p.remaining?.let { p.total - it } ?: p.schedule.sumOf { it.paid }
         val remaining = p.remaining ?: (p.total - paid)
