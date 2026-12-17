@@ -132,6 +132,7 @@ fun HomeScreen(vm: AppViewModel, onExit: () -> Unit) {
                 )
             }
         }
+        if (a.installmentsDue.isNotEmpty()) item { InstallmentDueCard(vm, a) }
         item {
             SectionHeader("Latest Card Transactions", trailing = {
                 Box(Modifier.size(28.dp).clip(CircleShape).background(Wallet.Surface2).clickable { vm.go(Screen.TxList(today.year, today.monthValue)) },
@@ -221,6 +222,39 @@ private fun Tiles(vm: AppViewModel, a: Analytics) {
                 contentAlignment = Alignment.Center) {
                 Text(if (!connected) "Sign In" else if (remaining <= 0.005) "Pay More" else "Pay", style = Wallet.Headline)
             }
+        }
+    }
+}
+
+/** This month's installment payment, shown only while some of it is still owed and payable. */
+@Composable
+private fun InstallmentDueCard(vm: AppViewModel, a: Analytics) {
+    val plans = a.installmentsDue
+    val amount = a.installmentDueAmount
+    val single = plans.singleOrNull()
+    val due = plans.mapNotNull { it.nextDueEpoch }.minOrNull() ?: a.data.summary.paymentDueEpoch
+    val dueText = due?.let { Fmt.localDate(it) }?.let { "Due ${it.month.name.lowercase().replaceFirstChar { c -> c.uppercase() }} ${it.dayOfMonth}" }
+    Row(
+        Modifier.fillMaxWidth().clip(GroupShape).background(Wallet.Surface)
+            .clickable { if (single != null) vm.go(Screen.Installment(single.id)) else vm.go(Screen.Installments) }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (single != null) MerchantIcon(single.merchant ?: single.name, dev.cardwallet.applecard.data.Category.SHOPPING, size = 32.dp, imageUrl = single.imageUrl)
+        else Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(Wallet.Orange), contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.CalendarMonth, null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(if (single != null) "Installment Payment Due" else "Installment Payments Due", style = Wallet.Body)
+            Text(listOfNotNull(single?.name ?: "${plans.size} plans", dueText).joinToString(" · "), style = Wallet.Footnote, maxLines = 1)
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(Fmt.money(amount), style = Wallet.Headline)
+        Spacer(Modifier.width(10.dp))
+        Box(Modifier.height(34.dp).clip(CircleShape).background(Wallet.Surface3).clickable { vm.go(Screen.Payment(amount)) }
+            .padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+            Text("Pay", style = Wallet.Headline)
         }
     }
 }

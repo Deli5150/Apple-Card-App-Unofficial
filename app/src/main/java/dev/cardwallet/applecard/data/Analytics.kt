@@ -55,6 +55,13 @@ class Analytics(val data: CardData, private val settings: Repository.Settings, p
     /** What card.apple.com lets you pay right now: the card balance without pending purchases. */
     val payableBalance: Double = max(0.0, cardBalance - pendingBalance)
 
+    /** Active installment plans with part of this month's payment still owed. */
+    val installmentsDue: List<InstallmentPlan> =
+        if (payableBalance > 0.005) data.installments.filter { it.active && (it.dueNow ?: 0.0) > 0.005 } else emptyList()
+    /** What's owed on them this month, limited to what can be paid right now. */
+    val installmentDueAmount: Double =
+        kotlin.math.min(Math.round(installmentsDue.sumOf { it.dueNow ?: 0.0 } * 100) / 100.0, payableBalance)
+
     private val monthStart = today.withDayOfMonth(1)
     private val sm = data.summary
     val lastStatement: Statement? = data.statements.maxByOrNull { it.closingDay ?: "%04d-%02d-99".format(it.year, it.month) }
