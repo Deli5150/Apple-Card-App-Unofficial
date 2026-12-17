@@ -82,14 +82,20 @@ fun BalanceScreen(vm: AppViewModel) {
             FootnoteText("New spending will also include any pending transactions.", Modifier.padding(top = 6.dp))
         }
         item {
-            GroupCard { ListRow("Installment Balance", trailing = { Text(Fmt.money(a.installmentBalance), style = Wallet.Body.copy(color = Wallet.Secondary)) },
-                divider = false, onClick = { vm.go(Screen.Installments) }) }
+            GroupCard {
+                ListRow("Installment Balance", trailing = { Text(Fmt.money(a.installmentBalance), style = Wallet.Body.copy(color = Wallet.Secondary)) },
+                    onClick = { vm.go(Screen.Installments) })
+                ListRow("Payments", trailing = {
+                    Text(a.upcomingPayments().size.let { if (it == 0) "None scheduled" else "$it upcoming" }, style = Wallet.Body.copy(color = Wallet.Secondary))
+                }, divider = false, onClick = { vm.go(Screen.Payments) })
+            }
         }
         item {
             GroupCard {
                 KV("Credit Limit", a.creditLimit?.let(Fmt::money) ?: "—")
                 KV("Total Balance", Fmt.money(a.totalBalance))
-                KV("Available Credit", a.available?.let(Fmt::money) ?: "—", divider = false)
+                KV("Available Credit", a.available?.let(Fmt::money) ?: "—", divider = a.data.summary.apr != null)
+                a.data.summary.apr?.let { KV("APR", "%.2f%%".format(it), divider = false) }
             }
             if (a.data.source == dev.cardwallet.applecard.data.DataSource.CSV) FootnoteText("Balances are estimated from imported transactions. Sign in to card.apple.com for exact figures.", Modifier.padding(top = 6.dp))
         }
@@ -219,12 +225,16 @@ fun SavingsScreen(vm: AppViewModel) {
                 }
             }
         }
-        if (s.apy != null) item {
+        if (s.apy != null || s.interestYtd != null) item {
             GroupCard {
-                ListRow("Interest Rate", "Your savings currently earn %.2f%% APY.".format(s.apy),
+                if (s.apy != null) ListRow("Interest Rate", "Your savings currently earn %.2f%% APY.".format(s.apy),
                     leading = { Box(Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)).background(Wallet.Bg), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.Percent, null, tint = Wallet.Text) } }, showChevron = false, divider = false)
+                        Icon(Icons.Default.Percent, null, tint = Wallet.Text) } }, showChevron = false,
+                    divider = s.interestYtd != null || s.interestTotal != null)
+                s.interestYtd?.let { KV("Interest Paid This Year", "+" + Fmt.money(it), divider = s.interestTotal != null) }
+                s.interestTotal?.let { KV("Total Interest Earned", "+" + Fmt.money(it), divider = false) }
             }
+            if (s.interestYtd != null) FootnoteText("Interest compounds daily and is paid once a month.", Modifier.padding(top = 6.dp))
         }
         item { SectionHeader("Latest Transactions") }
         item {

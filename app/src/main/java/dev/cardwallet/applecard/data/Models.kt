@@ -129,12 +129,16 @@ data class SavingsTx(val epochMillis: Long, val title: String, val subtitle: Str
 data class Savings(
     val balance: Double,
     val apy: Double?,
+    /** Interest paid this calendar year and since the account opened, as Apple reports them. */
+    val interestYtd: Double? = null,
+    val interestTotal: Double? = null,
     /** (epochMillis, balance) points for the chart. */
     val history: List<Pair<Long, Double>>,
     val transactions: List<SavingsTx>,
 ) {
     fun toJson() = JSONObject().apply {
         put("b", balance); apy?.let { put("apy", it) }
+        interestYtd?.let { put("iy", it) }; interestTotal?.let { put("it", it) }
         put("h", JSONArray().apply { history.forEach { put(JSONArray().put(it.first).put(it.second)) } })
         put("tx", JSONArray().apply { transactions.forEach { put(it.toJson()) } })
     }
@@ -145,6 +149,8 @@ data class Savings(
             return Savings(
                 balance = o.getDouble("b"),
                 apy = if (o.has("apy")) o.getDouble("apy") else null,
+                interestYtd = if (o.has("iy")) o.getDouble("iy") else null,
+                interestTotal = if (o.has("it")) o.getDouble("it") else null,
                 history = (0 until h.length()).map { h.getJSONArray(it).let { p -> p.getLong(0) to p.getDouble(1) } },
                 transactions = (0 until tx.length()).map { SavingsTx.fromJson(tx.getJSONObject(it)) },
             )
@@ -171,6 +177,8 @@ data class AccountSummary(
     val cyclePaymentsAndCredits: Double? = null,
     val rewardsBalance: Double? = null,
     val autoPay: Boolean? = null,
+    /** The card's purchase APR, in percent (e.g. 25.74). */
+    val apr: Double? = null,
 ) {
     fun merge(o: AccountSummary) = AccountSummary(
         cardBalance = o.cardBalance ?: cardBalance,
@@ -189,6 +197,7 @@ data class AccountSummary(
         cyclePaymentsAndCredits = o.cyclePaymentsAndCredits ?: cyclePaymentsAndCredits,
         rewardsBalance = o.rewardsBalance ?: rewardsBalance,
         autoPay = o.autoPay ?: autoPay,
+        apr = o.apr ?: apr,
     )
 
     fun toJson() = JSONObject().apply {
@@ -199,6 +208,7 @@ data class AccountSummary(
         lastFour?.let { put("l4", it) }; holderName?.let { put("name", it) }
         cyclePurchases?.let { put("cp", it) }; pendingPurchases?.let { put("pp", it) }
         cyclePaymentsAndCredits?.let { put("cpc", it) }; rewardsBalance?.let { put("rb", it) }; autoPay?.let { put("ap", it) }
+        apr?.let { put("apr", it) }
     }
 
     companion object {
@@ -208,15 +218,27 @@ data class AccountSummary(
             if (o.has("due")) o.getLong("due") else null,
             o.optString("l4").ifEmpty { null }, o.optString("name").ifEmpty { null },
             o.d("cp"), o.d("pp"), o.d("cpc"), o.d("rb"), if (o.has("ap")) o.getBoolean("ap") else null,
+            o.d("apr"),
         )
     }
 }
 
 /** One month of an installment plan's payment schedule. */
-data class InstallmentPayment(val dueEpoch: Long, val amount: Double, val paid: Double) {
+data class InstallmentPayment(
+    val dueEpoch: Long,
+    val amount: Double,
+    val paid: Double,
+    /** When this month's installment was billed to a statement (null = not known). */
+    val statementEpoch: Long? = null,
+) {
     val isPaid: Boolean get() = paid >= amount - 0.005
-    fun toJson() = JSONObject().put("due", dueEpoch).put("a", amount).put("p", paid)
-    companion object { fun fromJson(o: JSONObject) = InstallmentPayment(o.getLong("due"), o.getDouble("a"), o.optDouble("p", 0.0)) }
+    fun billed(now: Long = System.currentTimeMillis()): Boolean = (statementEpoch ?: dueEpoch) <= now
+    fun toJson() = JSONObject().put("due", dueEpoch).put("a", amount).put("p", paid).apply { statementEpoch?.let { put("st", it) } }
+    companion object {
+        fun fromJson(o: JSONObject) = InstallmentPayment(
+            o.getLong("due"), o.getDouble("a"), o.optDouble("p", 0.0), if (o.has("st")) o.getLong("st") else null,
+        )
+    }
 }
 
 /** An Apple Card Monthly Installments plan (from the account's installmentPlans). */
@@ -239,6 +261,11 @@ data class InstallmentPlan(
     val dueNow: Double? = null,
     val aprPercent: Double? = null,
     val schedule: List<InstallmentPayment> = emptyList(),
+    /** Where it was bought, e.g. "Cupertino, CA". */
+    val merchantLocation: String? = null,
+    /** Daily Cash earned on the purchase and its rate (e.g. 23.97 at 3%). */
+    val dailyCash: Double? = null,
+    val dailyCashPercent: Int? = null,
 ) {
     val active: Boolean get() = state.equals("active", true) || state.equals("initiated", true)
 
@@ -248,6 +275,7 @@ data class InstallmentPlan(
         endEpoch?.let { put("e", it) }; nextDueEpoch?.let { put("nd", it) }; imageUrl?.let { put("img", it) }
         dueNow?.let { put("dn", it) }; aprPercent?.let { put("apr", it) }
         put("sch", JSONArray().apply { schedule.forEach { put(it.toJson()) } })
+        merchantLocation?.let { put("loc", it) }; dailyCash?.let { put("dc", it) }; dailyCashPercent?.let { put("dcp", it) }
     }
     companion object {
         private fun JSONObject.d(k: String) = if (has(k)) getDouble(k) else null
@@ -258,6 +286,56 @@ data class InstallmentPlan(
             o.optString("img").ifEmpty { null },
             o.d("dn"), o.d("apr"),
             o.optJSONArray("sch")?.let { a -> (0 until a.length()).map { InstallmentPayment.fromJson(a.getJSONObject(it)) } } ?: emptyList(),
+            o.optString("loc").ifEmpty { null }, o.d("dc"), if (o.has("dcp")) o.getInt("dcp") else null,
+        )
+    }
+}
+
+/** A bank account linked for payments (card.apple.com → Settings → Bank Accounts). */
+data class BankAccount(val id: String, val name: String, val suffix: String, val type: String) {
+    val label: String get() = if (suffix.isNotBlank()) "$name ••$suffix" else name
+    fun toJson() = JSONObject().put("id", id).put("n", name).put("s", suffix).put("t", type)
+    companion object { fun fromJson(o: JSONObject) = BankAccount(o.getString("id"), o.optString("n"), o.optString("s"), o.optString("t")) }
+}
+
+/** How often a scheduled payment repeats, as Apple names it. */
+enum class PayFrequency(val api: String, val label: String) {
+    NOW("now", "One Time"), ONCE("once", "One Time"), WEEKLY("weekly", "Every Week"), BIWEEKLY("biweekly", "Every Two Weeks"),
+    MONTHLY("monthly", "Every Month"), DUE_DATE("paymentDueDate", "On the Due Date");
+    val recurring: Boolean get() = this != NOW && this != ONCE
+    companion object { fun of(s: String?) = entries.firstOrNull { it.api.equals(s, true) } ?: ONCE }
+}
+
+/** What amount a scheduled payment pays. */
+enum class PayPreset(val api: String, val label: String) {
+    FIXED("fixedAmount", "Fixed Amount"), MINIMUM("minimumDue", "Minimum Payment"),
+    STATEMENT("statementBalance", "Statement Balance"), PLAN("paymentPlanAmount", "Payment Plan Amount");
+    companion object { fun of(s: String?) = entries.firstOrNull { it.api.equals(s, true) } ?: FIXED }
+}
+
+/** A payment waiting to go out (one-time or autopay), from card.apple.com's payments list. */
+data class ScheduledPayment(
+    val id: String,
+    val state: String,
+    val frequency: PayFrequency,
+    val preset: PayPreset,
+    /** Only for fixed amounts; other presets are worked out from the balance when they run. */
+    val amount: Double?,
+    /** First (or only) date, for one-time, weekly and every-two-weeks payments. */
+    val scheduledEpoch: Long?,
+    /** Day of the month, for monthly payments. */
+    val scheduledDay: Int?,
+    val bank: BankAccount?,
+) {
+    fun toJson() = JSONObject().put("id", id).put("st", state).put("f", frequency.api).put("pr", preset.api).apply {
+        amount?.let { put("a", it) }; scheduledEpoch?.let { put("d", it) }; scheduledDay?.let { put("day", it) }
+        bank?.let { put("bank", it.toJson()) }
+    }
+    companion object {
+        fun fromJson(o: JSONObject) = ScheduledPayment(
+            o.getString("id"), o.optString("st"), PayFrequency.of(o.optString("f")), PayPreset.of(o.optString("pr")),
+            if (o.has("a")) o.getDouble("a") else null, if (o.has("d")) o.getLong("d") else null,
+            if (o.has("day")) o.getInt("day") else null, o.optJSONObject("bank")?.let { BankAccount.fromJson(it) },
         )
     }
 }
@@ -272,6 +350,8 @@ data class CardData(
     val savings: Savings? = null,
     val lastSyncEpoch: Long? = null,
     val installments: List<InstallmentPlan> = emptyList(),
+    val bankAccounts: List<BankAccount> = emptyList(),
+    val scheduledPayments: List<ScheduledPayment> = emptyList(),
 ) {
     fun toJson() = JSONObject().apply {
         put("schema", SCHEMA)
@@ -282,6 +362,8 @@ data class CardData(
         savings?.let { put("sav", it.toJson()) }
         lastSyncEpoch?.let { put("sync", it) }
         put("inst", JSONArray().apply { installments.forEach { put(it.toJson()) } })
+        put("banks", JSONArray().apply { bankAccounts.forEach { put(it.toJson()) } })
+        put("sched", JSONArray().apply { scheduledPayments.forEach { put(it.toJson()) } })
     }
 
     companion object {
@@ -299,6 +381,8 @@ data class CardData(
                 savings = o.optJSONObject("sav")?.let { Savings.fromJson(it) },
                 lastSyncEpoch = if (o.has("sync")) o.getLong("sync") else null,
                 installments = o.optJSONArray("inst")?.let { a -> (0 until a.length()).map { InstallmentPlan.fromJson(a.getJSONObject(it)) } } ?: emptyList(),
+                bankAccounts = o.optJSONArray("banks")?.let { a -> (0 until a.length()).map { BankAccount.fromJson(a.getJSONObject(it)) } } ?: emptyList(),
+                scheduledPayments = o.optJSONArray("sched")?.let { a -> (0 until a.length()).map { ScheduledPayment.fromJson(a.getJSONObject(it)) } } ?: emptyList(),
             )
         }
     }

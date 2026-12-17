@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -70,6 +71,26 @@ fun AccountScreen(vm: AppViewModel) {
                 }, showChevron = false)
                 ListRow("Transactions", trailing = { Text("${data.transactions.size}", style = Wallet.Body.copy(color = Wallet.Secondary)) }, showChevron = false, divider = false)
             }
+        }
+        item { SectionHeader("Payments & Bank Accounts") }
+        item {
+            GroupCard {
+                data.bankAccounts.forEach { b ->
+                    ListRow(b.name, "Account ending in ${b.suffix}", leading = { IconBadge(Icons.Default.AccountBalance, Wallet.Blue) }, showChevron = false)
+                }
+                ListRow("Add Bank Account", titleColor = Wallet.Blue,
+                    onClick = { vm.go(Screen.Web("/settings", "Bank Accounts", "Tap Add Another Bank Account")) })
+                ListRow("Autopay", trailing = {
+                    Text(if (data.summary.autoPay == true || data.scheduledPayments.any { it.frequency.recurring }) "On" else "Off",
+                        style = Wallet.Body.copy(color = Wallet.Secondary))
+                }, onClick = { vm.go(Screen.Web("", "Autopay", "Open Payments → Set Up Autopay")) })
+                ListRow("Payments Calendar", onClick = { vm.go(Screen.Payments) })
+                ListRow("Update Income", "Keeps your credit line up to date", divider = false,
+                    onClick = { vm.go(Screen.Web("/settings", "Update Income", "Tap Update Income")) })
+            }
+        }
+        item {
+            GroupCard { ListRow("Support", "Call Apple Card, user guide, benefits and disclosures", divider = false, onClick = { vm.go(Screen.Support) }) }
         }
         item { SectionHeader("Connect") }
         item {

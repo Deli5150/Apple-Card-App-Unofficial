@@ -9,6 +9,21 @@ private object Fmt0 { fun month(m: Int) = java.time.Month.of(m).name.lowercase()
 
 enum class Period { WEEK, MONTH, YEAR }
 
+enum class PaymentKind { SCHEDULED, POSTED, DUE }
+
+/** One thing on the payments calendar: a scheduled payment, a posted payment or the due date. */
+data class PaymentEvent(
+    val date: LocalDate,
+    val kind: PaymentKind,
+    /** null when it isn't known yet (e.g. autopay of the statement balance a few months out). */
+    val amount: Double?,
+    val title: String,
+    val detail: String,
+    val bank: BankAccount? = null,
+    val pending: Boolean = false,
+    val txId: String? = null,
+)
+
 /** A window of time on the Activity screen: [start, endExclusive). */
 data class Window(val period: Period, val start: LocalDate) {
     val endExclusive: LocalDate = when (period) {
@@ -181,6 +196,102 @@ class Analytics(val data: CardData, private val settings: Repository.Settings, p
         }.sortedByDescending { it.second.first().epochMillis }
 
     fun installments() = tx.filter { it.type == TxType.INSTALLMENT }
+
+    // ---- payments calendar -------------------------------------------------------------------
+
+    val dueDate: LocalDate? = sm.paymentDueEpoch?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate() }
+    val autopayOn: Boolean = sm.autoPay == true || data.scheduledPayments.any { it.frequency.recurring }
+    val primaryBank: BankAccount? = data.scheduledPayments.firstNotNullOfOrNull { it.bank } ?: data.bankAccounts.firstOrNull()
+
+    /** Every date [p] runs on between [from] and [to] (inclusive). */
+    private fun occurrences(p: ScheduledPayment, from: LocalDate, to: LocalDate): List<LocalDate> {
+        val zone = java.time.ZoneId.systemDefault()
+        val start = p.scheduledEpoch?.let { java.time.Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+        val out = mutableListOf<LocalDate>()
+        fun add(d: LocalDate) { if (!d.isBefore(from) && !d.isAfter(to)) out += d }
+        when (p.frequency) {
+            PayFrequency.NOW, PayFrequency.ONCE -> start?.let(::add)
+            PayFrequency.WEEKLY, PayFrequency.BIWEEKLY -> {
+                val step = if (p.frequency == PayFrequency.WEEKLY) 7L else 14L
+                var d = start ?: from
+                while (d.isBefore(from)) d = d.plusDays(step)
+                while (!d.isAfter(to)) { add(d); d = d.plusDays(step) }
+            }
+            PayFrequency.MONTHLY -> {
+                val day = p.scheduledDay ?: start?.dayOfMonth ?: return emptyList()
+                var m = java.time.YearMonth.from(from)
+                while (!m.atDay(1).isAfter(to)) { add(m.atDay(minOf(day, m.lengthOfMonth()))); m = m.plusMonths(1) }
+            }
+            PayFrequency.DUE_DATE -> {
+                val due = dueDate ?: return emptyList()
+                val endOfMonth = due.dayOfMonth == due.lengthOfMonth()
+                var m = java.time.YearMonth.from(due)
+                while (!m.atDay(1).isAfter(to)) {
+                    add(if (endOfMonth) m.atEndOfMonth() else m.atDay(minOf(due.dayOfMonth, m.lengthOfMonth())))
+                    m = m.plusMonths(1)
+                }
+            }
+        }
+        return out
+    }
+
+    /** What a scheduled payment will pay; the balance-based presets are only known for the next one. */
+    private fun amountFor(p: ScheduledPayment, first: Boolean): Double? = when (p.preset) {
+        PayPreset.FIXED, PayPreset.PLAN -> p.amount
+        PayPreset.MINIMUM -> if (first) sm.minimumPayment else null
+        PayPreset.STATEMENT -> if (first) remainingStatement.takeIf { it > 0.005 } else null
+    }
+
+    private fun scheduledTitle(p: ScheduledPayment) = if (p.frequency.recurring) "Autopay" else "Scheduled Payment"
+    private fun scheduledDetail(p: ScheduledPayment) = buildList {
+        add(if (p.frequency.recurring) p.frequency.label else "One-Time Payment")
+        if (p.preset != PayPreset.FIXED) add(p.preset.label)
+    }.joinToString(" · ")
+
+    /** Scheduled payments still to come, from today out to [days] days. */
+    fun upcomingPayments(days: Long = 120): List<PaymentEvent> {
+        val to = today.plusDays(days)
+        return data.scheduledPayments.flatMap { p ->
+            occurrences(p, today, to).mapIndexed { i, d ->
+                PaymentEvent(d, PaymentKind.SCHEDULED, amountFor(p, i == 0), scheduledTitle(p), scheduledDetail(p), p.bank)
+            }
+        }.sortedBy { it.date }
+    }
+
+    /** Payments that reached the card (newest first). */
+    fun postedPayments(): List<PaymentEvent> = tx.filter { it.type == TxType.PAYMENT && it.amount < 0 }.map {
+        PaymentEvent(it.date, PaymentKind.POSTED, -it.amount, "Payment", it.description.takeIf { d -> d.isNotBlank() && d != it.merchant } ?: it.merchant,
+            pending = it.pending, txId = it.id)
+    }
+
+    /** Everything for the calendar month [month]. */
+    fun paymentEvents(month: java.time.YearMonth): List<PaymentEvent> {
+        val from = month.atDay(1); val to = month.atEndOfMonth()
+        val scheduled = data.scheduledPayments.flatMap { p ->
+            val dates = occurrences(p, today, to.coerceAtLeast(today))
+            dates.mapIndexedNotNull { i, d ->
+                if (d.isBefore(from) || d.isAfter(to)) null
+                else PaymentEvent(d, PaymentKind.SCHEDULED, amountFor(p, i == 0), scheduledTitle(p), scheduledDetail(p), p.bank)
+            }
+        }
+        val posted = postedPayments().filter { !it.date.isBefore(from) && !it.date.isAfter(to) }
+        val due = buildList {
+            data.statements.forEach { st ->
+                val d = st.dueEpoch?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate() } ?: return@forEach
+                if (!d.isBefore(from) && !d.isAfter(to) && d != dueDate)
+                    add(PaymentEvent(d, PaymentKind.DUE, st.balance, "${Fmt0.month(st.month)} Balance Due", "Statement balance"))
+            }
+            dueDate?.takeIf { !it.isBefore(from) && !it.isAfter(to) }?.let {
+                add(PaymentEvent(it, PaymentKind.DUE, remainingStatement.takeIf { r -> r > 0.005 },
+                    "Payment Due", if (remainingStatement > 0.005) "Remaining statement balance" else "$statementMonthName balance paid"))
+            }
+        }
+        return (scheduled + posted + due).sortedWith(compareBy({ it.date }, { it.kind.ordinal }))
+    }
+
+    /** A payment already on its way that a new payment could duplicate (scheduled soon or still pending). */
+    val paymentInFlight: PaymentEvent? = upcomingPayments(4).firstOrNull { !it.date.isAfter(today.plusDays(3)) }
+        ?: postedPayments().firstOrNull { it.pending }
 
     /** Statement list; computed from transactions when the source didn't provide one. */
     fun statements(): List<Statement> {

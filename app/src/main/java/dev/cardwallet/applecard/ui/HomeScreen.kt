@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CreditCard
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreHoriz
@@ -81,6 +83,7 @@ fun HomeScreen(vm: AppViewModel, onExit: () -> Unit) {
         leading = { QuickUpdateButton() },
         trailing = {
             PillGroup {
+                PillIcon(Icons.Default.CalendarMonth, "Payments calendar") { vm.go(Screen.Payments) }
                 PillIcon(Icons.Default.CreditCard, "Card information") { vm.go(Screen.CardInfo) }
                 PillIcon(Icons.Default.MoreHoriz, "More") { menu = true }
             }
@@ -294,7 +297,8 @@ private fun MoreMenu(vm: AppViewModel, a: Analytics, onDismiss: () -> Unit) {
                     }
                 }
             }
-            item(Icons.Default.Schedule, "Autopay") { vm.go(Screen.Web("", "Autopay", "Open Payments → Set Up Autopay")) }
+            item(Icons.Default.Payments, "Payments", a.upcomingPayments().size.let { if (it == 0) "Nothing scheduled" else "$it upcoming" }) { vm.go(Screen.Payments) }
+            item(Icons.Default.Schedule, "Autopay", if (a.autopayOn) "On" else "Off") { vm.go(Screen.Web("", "Autopay", "Open Payments → Set Up Autopay")) }
             item(Icons.Default.Repeat, "Recurring", "${a.recurring().size} merchants") { vm.go(Screen.Recurring) }
             item(Icons.Default.CalendarMonth, "Monthly Installments") { vm.go(Screen.Installments) }
             item(Icons.Default.Star, "Rewards & Offers") { vm.go(Screen.Rewards) }
@@ -302,6 +306,7 @@ private fun MoreMenu(vm: AppViewModel, a: Analytics, onDismiss: () -> Unit) {
             item(Icons.Default.Sync, "Sync with card.apple.com") { vm.go(Screen.Web()) }
             item(Icons.Default.AttachMoney, "Statements") { vm.go(Screen.Balance) }
             item(Icons.Default.Info, "Account Details") { vm.go(Screen.Account) }
+            item(Icons.Default.SupportAgent, "Support") { vm.go(Screen.Support) }
         }
     }
 }

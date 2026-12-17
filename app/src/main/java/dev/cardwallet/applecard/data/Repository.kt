@@ -129,7 +129,7 @@ class Repository(private val context: Context) {
         val base = if (cur.source == DataSource.NONE) CardData(source = DataSource.LIVE) else cur
         val statements = (base.statements.associateBy { it.year * 100 + it.month } +
             result.statements.associateBy { it.year * 100 + it.month }).values.sortedBy { it.year * 100 + it.month }
-        val touchesSavings = result.savingsBalance != null || result.savingsApy != null ||
+        val touchesSavings = result.savingsBalance != null || result.savingsApy != null || result.savingsInterestYtd != null ||
             result.savingsTx.isNotEmpty() || result.savingsHistory.isNotEmpty()
         val savings = if (touchesSavings) {
             val old = base.savings
@@ -141,6 +141,8 @@ class Repository(private val context: Context) {
             Savings(
                 balance = bal,
                 apy = result.savingsApy ?: old?.apy,
+                interestYtd = result.savingsInterestYtd ?: old?.interestYtd,
+                interestTotal = result.savingsInterestTotal ?: old?.interestTotal,
                 history = points.takeLast(400),
                 transactions = (result.savingsTx + old?.transactions.orEmpty()).distinctBy { "${it.epochMillis}-${it.amount}-${it.title}" }
                     .sortedByDescending { it.epochMillis },
@@ -150,6 +152,8 @@ class Repository(private val context: Context) {
             source = DataSource.LIVE,
             summary = base.summary.merge(result.summary),
             installments = result.installments ?: base.installments,
+            bankAccounts = result.bankAccounts ?: base.bankAccounts,
+            scheduledPayments = result.scheduledPayments ?: base.scheduledPayments,
             statements = statements,
             savings = savings,
             lastSyncEpoch = System.currentTimeMillis(),

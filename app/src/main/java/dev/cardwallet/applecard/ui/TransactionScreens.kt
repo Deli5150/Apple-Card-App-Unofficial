@@ -358,13 +358,28 @@ fun InstallmentDetailScreen(vm: AppViewModel, id: String) {
                     ListRow(label, trailing = { Text(value, style = Wallet.Body.copy(color = Wallet.Secondary)) }, showChevron = false, divider = divider)
                 }
                 p.monthly?.let { row("Monthly Payment", Fmt.money(it))() }
+                if (p.schedule.isNotEmpty()) row("Total Billed", Fmt.money(p.schedule.filter { it.billed() }.sumOf { it.amount }))()
                 if (p.active) p.dueNow?.let { row("Still Due This Month", Fmt.money(it))() }
                 if (p.active) p.nextDueEpoch?.let { row("Next Payment", Fmt.long(Fmt.localDate(it)))() }
                 row("Paid So Far", Fmt.money(paid))()
-                p.months?.let { m -> row("Term", "$m months" + (p.schedule.count { it.isPaid }.takeIf { it > 0 }?.let { " · $it paid" } ?: ""))() }
-                p.aprPercent?.let { row("APR", if (it == 0.0) "0% interest" else "%.2f%%".format(it))() }
-                p.startEpoch?.let { row("Started", Fmt.long(Fmt.localDate(it)))() }
                 p.endEpoch?.let { row(if (p.active) "Ends" else "Ended", Fmt.long(Fmt.localDate(it)), divider = false)() }
+            }
+        }
+        item { SectionHeader("Purchase") }
+        item {
+            GroupCard {
+                fun row(label: String, value: String, divider: Boolean = true, color: androidx.compose.ui.graphics.Color = Wallet.Secondary): @Composable () -> Unit = {
+                    ListRow(label, trailing = { Text(value, style = Wallet.Body.copy(color = color)) }, showChevron = false, divider = divider)
+                }
+                p.merchant?.let { row("Purchased From", it)() }
+                p.merchantLocation?.let { row("Location", it)() }
+                p.startEpoch?.let { row("Purchase Date", Fmt.dateTime(it))() }
+                row("Total Financed", Fmt.money(p.total))()
+                val plan = listOfNotNull(p.months?.let { "$it Months" }, p.aprPercent?.let { if (it == 0.0) "0% APR" else "%.2f%% APR".format(it) })
+                if (plan.isNotEmpty()) row("Plan", plan.joinToString(" at "), divider = p.dailyCash != null)()
+                p.dailyCash?.let { cash ->
+                    row("Daily Cash Earned", "+" + Fmt.money(cash) + (p.dailyCashPercent?.let { " · $it%" } ?: ""), divider = false, color = Wallet.Green)()
+                }
             }
         }
         if (p.schedule.isNotEmpty()) {
@@ -373,13 +388,14 @@ fun InstallmentDetailScreen(vm: AppViewModel, id: String) {
                 val now = System.currentTimeMillis()
                 GroupCard {
                     p.schedule.forEachIndexed { i, pay ->
+                        val n = "Installment ${i + 1} of ${p.months ?: p.schedule.size}"
                         val (status, color) = when {
                             pay.isPaid -> "Paid" to Wallet.Green
                             pay.dueEpoch < now + 31L * 86_400_000 -> "Due" to Wallet.Orange
                             else -> "Upcoming" to Wallet.Secondary
                         }
                         ListRow(
-                            Fmt.long(Fmt.localDate(pay.dueEpoch)), status,
+                            Fmt.long(Fmt.localDate(pay.dueEpoch)), "$n · $status",
                             trailing = { Text(Fmt.money(pay.amount), style = Wallet.Body) },
                             titleColor = Wallet.Text, showChevron = false, divider = i != p.schedule.lastIndex,
                             leading = {

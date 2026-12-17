@@ -24,6 +24,9 @@ import java.time.format.DateTimeFormatter
  *  savings/users/accounts/{id}        { accountDetails{currentBalance, availableBalance, apy} }
  *  savings/users/accounts/{id}/documents { statements[{closingBalance, closingDate, interestEarned,
  *                                       totalDailyCashDeposits}] }
+ *  users/accounts/{id}/payments       { payments[{paymentReferenceIdentifier, state, fundingSource{…},
+ *                                       paymentDetails{frequency, preset, amount?, scheduledDate?, scheduledDay?}}] }
+ *  users/accounts/{id}/fundingSources { fundingSources[{fundingSourceId, type, accountSuffix, name}] }
  *
  * Amounts arrive as strings ("219.73"). Transactions are not in any JSON endpoint; they come from
  * the CSV export (see CsvImporter).
@@ -39,6 +42,11 @@ object LiveExtractor {
         val savingsTx: List<SavingsTx> = emptyList(),
         /** null = this response doesn't describe installments; empty = account has none. */
         val installments: List<InstallmentPlan>? = null,
+        val savingsInterestYtd: Double? = null,
+        val savingsInterestTotal: Double? = null,
+        /** null = this response doesn't describe them. */
+        val bankAccounts: List<BankAccount>? = null,
+        val scheduledPayments: List<ScheduledPayment>? = null,
     )
 
     private const val PREFIX = "/ccs/v1/web/"
@@ -52,6 +60,8 @@ object LiveExtractor {
             path == "users/accounts" -> accountList(json)
             seg.size == 3 && seg[0] == "users" && seg[1] == "accounts" -> creditAccount(json)
             seg.size == 4 && seg[0] == "users" && seg[3] == "statements" -> creditStatements(json)
+            seg.size == 4 && seg[0] == "users" && seg[3] == "payments" -> scheduledPayments(json)
+            seg.size == 4 && seg[0] == "users" && seg[3] == "fundingSources" -> fundingSources(json)
             seg.size == 4 && seg[0] == "savings" && seg[1] == "users" && seg[2] == "accounts" -> savingsAccount(json)
             seg.size == 5 && seg[0] == "savings" && seg[4] == "documents" -> savingsStatements(json)
             else -> null
@@ -86,6 +96,7 @@ object LiveExtractor {
             cyclePaymentsAndCredits = money(d, "paymentsAndCredits"),
             rewardsBalance = money(d, "rewardsBalance"),
             autoPay = o.optJSONObject("paymentSummary")?.takeIf { it.has("autoPay") }?.optBoolean("autoPay"),
+            apr = money(d, "purchaseAPR")?.let { if (it < 1) it * 100 else it },
         ))
     }
 
@@ -95,13 +106,24 @@ object LiveExtractor {
             val total = money(p, "totalAmount") ?: return@mapNotNull null
             val summary = p.optJSONObject("summary")
             val product = p.optJSONObject("product")
-            val merchant = p.optJSONObject("merchant")?.optString("name")?.takeIf { it.isNotBlank() }
+            val merchantObj = p.optJSONObject("merchant")
+            val merchant = merchantObj?.optString("name")?.takeIf { it.isNotBlank() }
+            val location = merchantObj?.let { m ->
+                listOf(m.optString("city"), m.optString("state")).filter { it.isNotBlank() }
+                    .joinToString(", ") { if (it.length > 2) it.lowercase().split(' ').joinToString(" ") { w -> w.replaceFirstChar { c -> c.uppercase() } } else it }
+            }?.takeIf { it.isNotBlank() }
+            // Daily Cash earned on the purchase ("3% on RetailPurchase", state earned).
+            val rewards = p.optJSONArray("rewards")?.let { objects(it) }.orEmpty()
+            val cash = rewards.mapNotNull { money(it, "amount") }.takeIf { it.isNotEmpty() }?.sum()
+            val cashPct = rewards.firstOrNull { it.optString("eligibleValueUnit").equals("PERCENT", true) }
+                ?.let { moneyOf(it.opt("eligibleValue"))?.toInt() }
             // Payment schedule: one entry per month with the original amount, what's still due and what's paid.
             val schedule = p.optJSONArray("payments")?.let { pays ->
                 objects(pays).mapNotNull { x ->
                     val due = parseDate(x.optString("dueDate")) ?: return@mapNotNull null
                     val amount = money(x, "originalAmountDue") ?: money(x, "amountDue") ?: return@mapNotNull null
-                    InstallmentPayment(due, amount, money(x, "amountPaid") ?: 0.0)
+                    InstallmentPayment(due, amount, money(x, "amountPaid") ?: 0.0,
+                        x.optString("statementDate").takeIf { it.isNotBlank() }?.let { parseDate(it) })
                 }.sortedBy { it.dueEpoch }
             }.orEmpty()
             val nextDue = schedule.firstOrNull { !it.isPaid }?.dueEpoch
@@ -128,6 +150,9 @@ object LiveExtractor {
                 nextDueEpoch = nextDue,
                 imageUrl = product?.optJSONObject("icon")?.let { ic -> ic.optString("3x").ifBlank { ic.optString("2x") } }
                     ?.takeIf { it.startsWith("https://") },
+                merchantLocation = location,
+                dailyCash = cash,
+                dailyCashPercent = cashPct,
             )
         }
     }
@@ -159,7 +184,8 @@ object LiveExtractor {
         val d = o.optJSONObject("accountDetails") ?: return null
         val bal = money(d, "currentBalance") ?: money(d, "availableBalance") ?: return null
         val apy = money(d, "apy")?.let { if (it < 0.2) it * 100 else it }
-        return Result(savingsBalance = bal, savingsApy = apy)
+        return Result(savingsBalance = bal, savingsApy = apy,
+            savingsInterestYtd = money(d, "interestYTD"), savingsInterestTotal = money(d, "interestTotal"))
     }
 
     private fun savingsStatements(o: JSONObject): Result? {
@@ -177,6 +203,38 @@ object LiveExtractor {
             money(s, "interestEarned")?.takeIf { it > 0 }?.let { tx += SavingsTx(ms, "Interest Paid", "Added to Balance", it) }
         }
         return Result(savingsHistory = history.sortedBy { it.first }, savingsTx = tx)
+    }
+
+    private fun bank(f: JSONObject?): BankAccount? {
+        if (f == null) return null
+        val id = f.optString("fundingSourceId").ifBlank { return null }
+        return BankAccount(id, f.optString("name").ifBlank { "Bank Account" }, f.optString("accountSuffix"), f.optString("type"))
+    }
+
+    private fun fundingSources(o: JSONObject): Result? {
+        val arr = o.optJSONArray("fundingSources") ?: return null
+        return Result(bankAccounts = objects(arr).mapNotNull { bank(it) })
+    }
+
+    /** Scheduled (not yet posted) payments, including autopay. Posted payments come with the transactions. */
+    private fun scheduledPayments(o: JSONObject): Result? {
+        val arr = o.optJSONArray("payments") ?: return null
+        val list = objects(arr).mapNotNull { p ->
+            val d = p.optJSONObject("paymentDetails") ?: return@mapNotNull null
+            val state = p.optString("state")
+            if (state.isNotBlank() && !state.equals("scheduled", true)) return@mapNotNull null
+            ScheduledPayment(
+                id = p.optString("paymentReferenceIdentifier").ifBlank { p.optString("paymentIdentifier") }.ifBlank { p.optString("clientReferenceIdentifier") },
+                state = state.ifBlank { "scheduled" },
+                frequency = PayFrequency.of(d.optString("frequency")),
+                preset = PayPreset.of(d.optString("preset")),
+                amount = money(d, "amount"),
+                scheduledEpoch = d.optString("scheduledDate").takeIf { it.isNotBlank() }?.let { parseDate(it) },
+                scheduledDay = if (d.has("scheduledDay")) d.optInt("scheduledDay") else null,
+                bank = bank(p.optJSONObject("fundingSource")),
+            )
+        }
+        return Result(scheduledPayments = list)
     }
 
     // ---- helpers ------------------------------------------------------------------------------

@@ -161,6 +161,8 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit) {
             is Screen.Installment -> dev.cardwallet.applecard.ui.InstallmentDetailScreen(vm, s.id)
             is Screen.InstallmentPay -> dev.cardwallet.applecard.ui.InstallmentPayScreen(vm, s.id)
             Screen.Rewards -> RewardsScreen(vm)
+            Screen.Payments -> dev.cardwallet.applecard.ui.PaymentsScreen(vm)
+            Screen.Support -> dev.cardwallet.applecard.ui.SupportScreen(vm)
             Screen.CardInfo -> CardInfoScreen(vm)
             is Screen.Web -> WebSessionScreen(vm, s)
             is Screen.Payment -> dev.cardwallet.applecard.ui.PaymentFlowScreen(vm, s)

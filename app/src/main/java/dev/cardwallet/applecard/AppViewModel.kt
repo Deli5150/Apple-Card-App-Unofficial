@@ -29,6 +29,9 @@ sealed interface Screen {
     /** Pay extra toward one installment plan. */
     data class InstallmentPay(val id: String) : Screen
     data object Rewards : Screen
+    /** Calendar of scheduled, posted and due payments. */
+    data object Payments : Screen
+    data object Support : Screen
     data object CardInfo : Screen
     /** Pay [amount] inside the app (card.apple.com runs out of sight). */
     data class Payment(val amount: Double) : Screen

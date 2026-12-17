@@ -421,7 +421,8 @@
       var sig = JSON.stringify([d.currentBalance, d.adjustedBalance, d.pendingPurchases, d.availableCredit, d.remainingBalanceDue, d.paymentsAndCredits, d.purchases, d.installmentBalance]);
       changed = lastSig !== null && sig !== lastSig;
       lastSig = sig;
-      return api('users/accounts/' + id + '/payments').catch(function () {});
+      return api('users/accounts/' + id + '/payments').catch(function () {})
+        .then(function () { if (refreshCount % 10 === 1) return api('users/accounts/' + id + '/fundingSources').catch(function () {}); });
     }).then(function () {
       if (changed || refreshCount % 6 === 0) {
         window.__acLight = true;
@@ -460,6 +461,7 @@
       step('Account', api('users/accounts/' + id))
         .then(function () { prog(0.25, 'Reading statements'); return step('Statements', api('users/accounts/' + id + '/statements')); })
         .then(function () { prog(0.35, 'Reading payments'); return step('Scheduled payments', api('users/accounts/' + id + '/payments')); })
+        .then(function () { return step('Bank accounts', api('users/accounts/' + id + '/fundingSources')); })
         .then(function () {
           prog(0.45, 'Reading Savings');
           return step('Savings', api('savings/users/accounts/').then(function (list) {

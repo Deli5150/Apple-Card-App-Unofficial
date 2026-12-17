@@ -27,6 +27,7 @@ class LiveExtractorTest {
         assertEquals(219.73, s.cardBalance!!, 0.001)
         assertEquals(13635.68, s.availableCredit!!, 0.001)
         assertEquals(15500.0, s.creditLimit!!, 0.001)
+        assertEquals(26.24, s.apr!!, 0.001)
         assertEquals(0.0, s.remainingStatementBalance!!, 0.001)
         assertEquals(1644.59, s.installmentBalance!!, 0.001)
         assertEquals(1864.32, s.totalBalance!!, 0.001)
@@ -125,6 +126,7 @@ class LiveExtractorTest {
           "interestYTD":"110.20","apy":"3.50","interestRate":"3.44","interestTotal":"400.00"}}"""
         val a = LiveExtractor.extract(api + "savings/users/accounts/SV1", acct)!!
         assertEquals(3230.79, a.savingsBalance!!, 0.001); assertEquals(3.50, a.savingsApy!!, 0.001)
+        assertEquals(110.20, a.savingsInterestYtd!!, 0.001); assertEquals(400.00, a.savingsInterestTotal!!, 0.001)
 
         val docs = """{"statements":[{"statementId":"x","openingBalance":"3100","closingBalance":"3221.50","currencyCode":"USD","openingDate":"2026-11-01",
           "closingDate":"2026-11-30","statementPeriodDays":30,"interestEarned":"9.10","totalDeposits":"12.3","totalDailyCashDeposits":"12.30","totalWithdrawn":"0","apy":"3.50"}],"taxForms":[]}"""
@@ -134,10 +136,30 @@ class LiveExtractorTest {
         assertTrue(d.savingsTx.any { it.subtitle.startsWith("Daily Cash") && it.amount == 12.30 })
     }
 
+    @Test fun scheduledPaymentsAndBanks() {
+        val bank = """{"fundingSourceId":"F1","type":"ACH","accountSuffix":"6185","name":"Test Bank"}"""
+        val body = """{"payments":[
+          {"paymentReferenceIdentifier":"p1","clientReferenceIdentifier":"c1","state":"scheduled","fundingSource":$bank,
+           "paymentDetails":{"frequency":"once","preset":"fixedAmount","currencyCode":"USD","amount":"105.00","scheduledDate":"2026-12-20"}},
+          {"paymentReferenceIdentifier":"p2","clientReferenceIdentifier":"c2","state":"scheduled","fundingSource":$bank,
+           "paymentDetails":{"frequency":"paymentDueDate","preset":"statementBalance"}},
+          {"paymentReferenceIdentifier":"p3","clientReferenceIdentifier":"c3","state":"posted","fundingSource":$bank,
+           "paymentDetails":{"frequency":"once","preset":"fixedAmount","amount":"1.00","scheduledDate":"2026-11-01"}}]}"""
+        val r = LiveExtractor.extract(api + "users/accounts/A1/payments", body)!!
+        val list = r.scheduledPayments!!
+        assertEquals(2, list.size) // posted ones come from transactions
+        assertEquals(PayFrequency.ONCE, list[0].frequency); assertEquals(105.0, list[0].amount!!, 0.001)
+        assertEquals(LocalDate.of(2026, 12, 20), day(list[0].scheduledEpoch)); assertEquals("Test Bank ••6185", list[0].bank!!.label)
+        assertEquals(PayFrequency.DUE_DATE, list[1].frequency); assertEquals(PayPreset.STATEMENT, list[1].preset); assertNull(list[1].amount)
+
+        val f = LiveExtractor.extract(api + "users/accounts/A1/fundingSources", """{"fundingSources":[$bank]}""")!!
+        assertEquals(listOf(BankAccount("F1", "Test Bank", "6185", "ACH")), f.bankAccounts)
+        assertEquals(emptyList<ScheduledPayment>(), LiveExtractor.extract(api + "users/accounts/A1/payments", """{"payments":[]}""")!!.scheduledPayments)
+    }
+
     @Test fun ignoresEverythingElse() {
-        // scheduled payments, funding sources, the old guessing parser's traps
-        assertNull(LiveExtractor.extract(api + "users/accounts/A1/payments", """{"payments":[{"paymentReferenceIdentifier":"p","paymentDetails":{"amount":"105.00"}}]}"""))
-        assertNull(LiveExtractor.extract(api + "users/accounts/A1/fundingSources", """{"fundingSources":[]}"""))
+        // the old guessing parser's traps
+        assertNull(LiveExtractor.extract(api + "users/accounts/A1/userInformation", """{"email":"x@example.com"}"""))
         assertNull(LiveExtractor.extract(api + "keepAlive", "{}"))
     }
 

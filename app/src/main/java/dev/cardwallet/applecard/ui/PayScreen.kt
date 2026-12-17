@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Keyboard
@@ -117,6 +118,21 @@ fun PayScreen(vm: AppViewModel) {
                 statement > 0 && amount < statement -> "Interest May Apply" to "If you pay less than your statement balance, interest is charged on the remaining amount."
                 else -> "Pay More Toward Your Balance" to "Paying more of your card balance helps free up your available credit and reduces the amount to pay next month."
             }
+            a.paymentInFlight?.let { p ->
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0x33FF9F0A)).clickable { vm.go(Screen.Payments) }
+                    .padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Info, null, tint = Color(0xFFFF9F0A), modifier = Modifier.size(20.dp)); Spacer(Modifier.width(10.dp))
+                    Text(
+                        when {
+                            p.pending -> "Your ${p.amount?.let(Fmt::money) ?: ""} payment is still processing."
+                            p.title == "Autopay" -> "Autopay will pay ${p.amount?.let(Fmt::money) ?: "your balance"} on ${shortDay(p.date)}."
+                            else -> "You have a ${p.amount?.let(Fmt::money) ?: ""} payment scheduled for ${shortDay(p.date)}."
+                        }.replace("  ", " ") + " Check it before paying again.",
+                        style = Wallet.Footnote.copy(color = Wallet.Text),
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+            }
             Text(heading, style = Wallet.Headline)
             Text(body, style = Wallet.Subhead.copy(color = Wallet.Secondary))
             if (pending > 0.005 && max > 0.0) {
@@ -127,6 +143,19 @@ fun PayScreen(vm: AppViewModel) {
                 )
             }
             Spacer(Modifier.height(8.dp))
+            a.primaryBank?.let { b ->
+                Spacer(Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Wallet.Surface2).padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    IconBadge(Icons.Default.AccountBalance, Wallet.Blue); Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Pay From", style = Wallet.Footnote)
+                        Text(b.label, style = Wallet.Body)
+                    }
+                    if (a.data.bankAccounts.size > 1) Text("Choose on next step", style = Wallet.Caption)
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             Row(Modifier.clickable { vm.go(Screen.Web("", "Learn More", hint = "")) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Info, null, tint = Wallet.Blue, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
                 Text("Learn More", color = Wallet.Blue, fontSize = 16.sp)
@@ -167,6 +196,9 @@ fun PayScreen(vm: AppViewModel) {
         )
     }
 }
+
+private fun shortDay(d: java.time.LocalDate) =
+    "${d.month.name.lowercase().replaceFirstChar { it.uppercase() }} ${d.dayOfMonth}"
 
 /** Circular amount picker: drag the knob around the ring. */
 @Composable
