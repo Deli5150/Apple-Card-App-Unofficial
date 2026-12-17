@@ -17,7 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,20 +27,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cardwallet.applecard.data.Category
 import kotlin.math.cos
 import kotlin.math.sin
-
-/** Apple-logo silhouette (bitten apple with leaf), drawn in a 100×110 box. */
-private const val APPLE_LOGO =
-    "M50,30 C44,24 31,22 22,30 C9,42 11,70 22,87 C28,97 36,105 44,103 C48,102 52,102 56,103 " +
-        "C64,105 72,97 78,87 C81,82 84,76 86,71 C77,67 72,59 72,50 C72,42 76,36 83,32 " +
-        "C77,24 66,22 58,26 C55,28 52,29 50,30 Z " +
-        "M50,24 C50,14 57,6 67,4 C67,14 60,22 50,24 Z"
 
 /** Wallet's default glow before there's any spending to colour it with. */
 private val DefaultGlow = listOf(Category.SHOPPING to 1.0, Category.FOOD to 0.8, Category.ENTERTAINMENT to 0.45, Category.SERVICES to 0.3)
@@ -61,7 +55,6 @@ fun CardArt(categoryWeights: Map<Category, Double>, lastFour: String?, paidOff: 
         else -> categoryWeights.filterValues { it > 0 }.toList().sortedByDescending { it.second }.take(4).ifEmpty { DefaultGlow }
     }
     val total = weights.sumOf { it.second }.coerceAtLeast(1.0)
-    val logo = remember { PathParser().parsePathString(APPLE_LOGO).toPath() }
 
     Box(modifier.fillMaxWidth().aspectRatio(1.586f).shadow(18.dp, shape).clip(shape)) {
         Canvas(Modifier.fillMaxSize()) {
@@ -81,25 +74,26 @@ fun CardArt(categoryWeights: Map<Category, Double>, lastFour: String?, paidOff: 
                 Offset(size.width * (t - 0.3f), 0f), Offset(size.width * (t + 0.5f), size.height)))
             drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.06f))))
 
-            // Logo, top-left, engraved into the card like the physical/Wallet card: an almost clear
-            // fill so the card colour shows through, a light bevelled rim and a faint shadow edge.
-            // Proportions measured from the Wallet card: ~16.5% of the card's height, width ≈ 0.79×
-            // height, top-left at ~5.5% across / 4.5% down. The drawn shape spans x 9–86, y 4–105.
-            val logoH = size.height * 0.165f
-            val s = logoH / 101f
-            val sx = s * 1.04f
-            val px = 1f / s // one screen pixel in logo units
-            translate(size.width * 0.055f - 9f * sx, size.height * 0.045f - 4f * s) {
-                scale(sx, s, pivot = Offset.Zero) {
-                    val rim = if (paidOff) Color(0xFFC4C4CA) else Color.White
-                    // soft drop edge (below/right) — reads as the engraving's depth
-                    translate(0.8f * px, 1.2f * px) {
-                        drawPath(logo, Color.Black.copy(alpha = if (paidOff) 0.10f else 0.14f), style = Stroke(width = 1.6f * px))
+            // App logo, top-left, engraved into the card: the launcher icon's tilted card (52×33, r 4.5,
+            // turned -14°), with an almost clear fill, a light bevelled rim and a faint shadow edge.
+            val markH = size.height * 0.15f
+            val s = markH / 44.6f // the tilted card's bounding box is ~58.4 × 44.6 icon units
+            val px = 1f / s // one screen pixel in icon units
+            translate(size.width * 0.055f, size.height * 0.05f) {
+                scale(s, s, pivot = Offset.Zero) {
+                    rotate(-14f, pivot = Offset(29.2f, 22.3f)) {
+                        val tl = Offset(29.2f - 26f, 22.3f - 16.5f)
+                        val sz = Size(52f, 33f)
+                        val r = CornerRadius(4.5f)
+                        val rim = if (paidOff) Color(0xFFC4C4CA) else Color.White
+                        // soft drop edge (below/right) — reads as the engraving's depth
+                        drawRoundRect(Color.Black.copy(alpha = if (paidOff) 0.10f else 0.14f), tl + Offset(0.8f * px, 1.2f * px), sz, r,
+                            style = Stroke(width = 1.6f * px))
+                        // faint tint inside the engraving
+                        drawRoundRect(rim.copy(alpha = if (paidOff) 0.10f else 0.16f), tl, sz, r)
+                        // bright rim
+                        drawRoundRect(rim.copy(alpha = if (paidOff) 0.9f else 0.78f), tl, sz, r, style = Stroke(width = 1.4f * px))
                     }
-                    // faint tint inside the engraving
-                    drawPath(logo, rim.copy(alpha = if (paidOff) 0.10f else 0.16f))
-                    // bright rim
-                    drawPath(logo, rim.copy(alpha = if (paidOff) 0.9f else 0.78f), style = Stroke(width = 1.4f * px))
                 }
             }
         }
