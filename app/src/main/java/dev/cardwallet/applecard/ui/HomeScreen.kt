@@ -233,7 +233,7 @@ private fun InstallmentDueCard(vm: AppViewModel, a: Analytics) {
     val amount = a.installmentDueAmount
     val single = plans.singleOrNull()
     val due = plans.mapNotNull { it.nextDueEpoch }.minOrNull() ?: a.data.summary.paymentDueEpoch
-    val dueText = due?.let { Fmt.localDate(it) }?.let { "Due ${it.month.name.lowercase().replaceFirstChar { c -> c.uppercase() }} ${it.dayOfMonth}" }
+    val dueText = due?.let { Fmt.localDate(it) }?.let { "Due ${it.month.name.take(3).lowercase().replaceFirstChar { c -> c.uppercase() }} ${it.dayOfMonth}" }
     Row(
         Modifier.fillMaxWidth().clip(GroupShape).background(Wallet.Surface)
             .clickable { if (single != null) vm.go(Screen.Installment(single.id)) else vm.go(Screen.Installments) }
@@ -246,8 +246,11 @@ private fun InstallmentDueCard(vm: AppViewModel, a: Analytics) {
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(if (single != null) "Installment Payment Due" else "Installment Payments Due", style = Wallet.Body)
-            Text(listOfNotNull(single?.name ?: "${plans.size} plans", dueText).joinToString(" · "), style = Wallet.Footnote, maxLines = 1)
+            // Same title/subtitle styles as the Savings Account row above it.
+            Text(if (single != null) "Installment Due" else "Installments Due", style = Wallet.Headline, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text(listOfNotNull(single?.name ?: "${plans.size} plans", dueText).joinToString(" · "),
+                style = Wallet.Subhead.copy(color = Wallet.Secondary), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(8.dp))
         Text(Fmt.money(amount), style = Wallet.Headline)
