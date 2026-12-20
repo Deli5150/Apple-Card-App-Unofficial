@@ -9,6 +9,15 @@ The app checks this repo for new releases and offers to install them (Account De
 
 AC Wallet is a Wallet-style Android client for your Apple Card, built with Jetpack Compose.
 
+## Screenshots
+<sub>Shown with the app's built-in sample data.</sub>
+
+| Home | Payments calendar | Pay |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/home.png" width="250" alt="Home screen"> | <img src="docs/screenshots/payments.png" width="250" alt="Payments calendar"> | <img src="docs/screenshots/pay.png" width="250" alt="Pay screen"> |
+| **Monthly installment** | **Balance details** | **Savings** |
+| <img src="docs/screenshots/installment.png" width="250" alt="Installment plan"> | <img src="docs/screenshots/balance.png" width="250" alt="Balance details"> | <img src="docs/screenshots/savings.png" width="250" alt="Savings account"> |
+
 ## Getting your data in
 1. **Sign In & Sync** (••• → Sync, or Account Details): opens card.apple.com inside the app. You sign in on Apple's
    own page; password and 2FA go to Apple. As pages load, the app reads the JSON the site receives (balances,
