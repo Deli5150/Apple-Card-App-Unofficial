@@ -521,5 +521,43 @@
     }
   }, 300);
 
+  // ---- notice a page that's stuck before sign-in ---------------------------------------------
+  // When a sign-in goes wrong, card.apple.com can end up showing nothing at all: no sign-in form,
+  // no content, just the WebView's black background. Tell the app after 8 s of that, so it can
+  // offer to reconnect; and again if the page comes back by itself.
+  // Likewise if Apple's sign-in window was open and then went away without signing you in
+  // (cancelled, failed or timed-out sign-in); the page left behind is often blank in WebView.
+  var blankFor = 0, stuckSent = false, sawSignIn = false, signInGoneFor = 0;
+  function signInFrame() { return !!document.querySelector('iframe[src*="idmsa.apple.com"]'); }
+  function showsSomething() {
+    if (sawSignIn && signInGoneFor >= 6) return false;
+    if (document.querySelector('iframe[src*="idmsa.apple.com"]')) return true;
+    var b = document.body;
+    if (!b) return false;
+    return (b.innerText || '').replace(/\s+/g, ' ').trim().length > 30;
+  }
+  var watcher = setInterval(function () {
+    if (state.accountId) { // signed in: the rest of this script takes over
+      clearInterval(watcher);
+      if (stuckSent) send({ kind: 'unstuck' });
+      return;
+    }
+    if (signInFrame()) { sawSignIn = true; signInGoneFor = 0; } else if (sawSignIn) signInGoneFor++;
+    if (sawSignIn && signInGoneFor === 6 && !stuckSent) {
+      stuckSent = true;
+      send({ kind: 'stuck', detail: 'sign-in window closed without signing in' });
+      return;
+    }
+    if (showsSomething()) {
+      blankFor = 0;
+      if (stuckSent) { stuckSent = false; send({ kind: 'unstuck' }); }
+      return;
+    }
+    if (++blankFor >= 8 && !stuckSent) {
+      stuckSent = true;
+      send({ kind: 'stuck', detail: location.pathname + (document.body ? '' : ', no page body') });
+    }
+  }, 1000);
+
   send({ kind: 'ready', url: location.href });
 })();

@@ -151,6 +151,12 @@ fun PaymentFlowScreen(vm: AppViewModel, s: Screen.Payment) {
                             WebEvent.PayDone -> { step = PayStep.Done(lastReview); vm.maybeBackgroundSync(force = true) }
                             is WebEvent.PayError -> step = PayStep.Failed(e.reason, sent = true)
                             WebEvent.PayUnknown -> step = PayStep.Unknown
+                            // The page crashed. If Pay Now was already pressed we can't tell whether it went through.
+                            WebEvent.Crashed -> step = when (step) {
+                                PayStep.Sending -> PayStep.Unknown
+                                is PayStep.Done, PayStep.Unknown, is PayStep.Failed -> step
+                                else -> PayStep.Failed("The payment page stopped working. Nothing was paid.", sent = false)
+                            }
                             else -> {}
                         }
                     }).also { webView = it }

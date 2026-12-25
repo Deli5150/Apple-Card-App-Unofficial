@@ -28,16 +28,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -86,6 +92,15 @@ sealed interface WebEvent {
     data class PayError(val reason: String) : WebEvent
     /** No answer from Apple in time; it may or may not have gone through. */
     data object PayUnknown : WebEvent
+    /** The app's page script is running on a card.apple.com page. */
+    data object PageReady : WebEvent
+    /**
+     * The page is stuck: it failed to load, or it's blank with no sign-in form (what users see as a
+     * black screen after a sign-in goes wrong). [reason] is null once the page is fine again.
+     */
+    data class Trouble(val reason: String?) : WebEvent
+    /** The WebView's renderer died; the view can't be used any more and must be replaced. */
+    data object Crashed : WebEvent
 }
 
 /** The contents of Apple's "Confirm and Authorize Payment" screen. */
@@ -185,6 +200,15 @@ fun createCardWebView(
                     "pay-error" -> { vm.repo.addReport("✗ Payment: " + o.optString("reason")); onEvent(WebEvent.PayError(o.optString("reason"))) }
                     "pay-unknown" -> onEvent(WebEvent.PayUnknown)
                     "pay-fill-failed" -> onEvent(WebEvent.PayFillFailed(o.optString("reason")))
+                    "ready" -> onEvent(WebEvent.PageReady)
+                    "stuck" -> {
+                        val closed = o.optString("detail").contains("closed")
+                        vm.repo.addReport("✗ Sign-in didn't finish — " + o.optString("detail"))
+                        onEvent(WebEvent.Trouble(
+                            if (closed) "Apple's sign-in window closed before you were signed in."
+                            else "The sign-in page stopped responding or went blank."))
+                    }
+                    "unstuck" -> onEvent(WebEvent.Trouble(null))
                     "refresh-failed" -> vm.repo.addReport("✗ Live refresh — " + o.optString("detail"))
                     "session-ended" -> { vm.repo.addReport("✗ Apple ended the session (" + o.optString("detail") + ")"); onEvent(WebEvent.SignInShown) }
                     "signin-opened", "signin-shown" -> {
@@ -225,7 +249,26 @@ fun createCardWebView(
                 runCatching { c.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                 return true
             }
-            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) = onNavigated(view)
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                onNavigated(view)
+                onEvent(WebEvent.Trouble(null)) // a new page gets a fresh chance
+            }
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                if (!request.isForMainFrame) return
+                vm.repo.addReport("✗ Page didn't load — " + error.description)
+                onEvent(WebEvent.Trouble("Couldn't reach Apple. Check your internet connection."))
+            }
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: android.webkit.WebResourceResponse) {
+                if (!request.isForMainFrame || response.statusCode < 400) return
+                vm.repo.addReport("✗ ${request.url.host} answered HTTP ${response.statusCode}")
+                onEvent(WebEvent.Trouble("Apple's page didn't load (error ${response.statusCode})."))
+            }
+            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                // Without this the whole app would crash; instead the screen offers to reconnect.
+                vm.repo.addReport("✗ The web page crashed" + if (detail.didCrash()) "" else " (closed to free memory)")
+                onEvent(WebEvent.Crashed)
+                return true
+            }
             override fun onPageFinished(view: WebView, url: String?) {
                 onNavigated(view)
                 CookieManager.getInstance().flush()
@@ -261,72 +304,159 @@ fun WebSessionScreen(vm: AppViewModel, s: Screen.Web) {
     var webView by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf(s.hint) }
+    // Each Reconnect builds a brand-new WebView (keyed on this), so nothing from a failed sign-in carries over.
+    var attempt by remember { mutableIntStateOf(0) }
+    var trouble by remember { mutableStateOf<String?>(null) }
+    var heardFromPage by remember { mutableStateOf(false) }
+    var signedIn by remember { mutableStateOf(false) }
+
+    fun reconnect(signOut: Boolean = false) {
+        val rebuild = {
+            trouble = null; heardFromPage = false; progress = 0; canGoBack = false
+            status = "Connecting to card.apple.com…"
+            attempt++
+        }
+        vm.repo.addReport(if (signOut) "Starting over: signed out of card.apple.com" else "Reconnecting")
+        webView?.stopLoading()
+        if (signOut) { signedIn = false; signOutWeb(vm) { rebuild() }; return }
+        if (!signedIn) {
+            // A sign-in that went wrong can leave a session Apple no longer accepts, and the next visit
+            // would restore it. Start clean (Apple's own sign-in cookies are kept, so 2FA isn't asked again).
+            vm.repo.webSessionId = null
+            android.webkit.WebStorage.getInstance().deleteOrigin(CARD_ORIGIN)
+        }
+        rebuild()
+    }
+
+    // Nothing at all from the page (no sign-in form, no account) in 25 s: it never loaded properly.
+    LaunchedEffect(attempt, heardFromPage) {
+        if (heardFromPage) return@LaunchedEffect
+        delay(25_000)
+        if (!heardFromPage && trouble == null) {
+            vm.repo.addReport("✗ card.apple.com didn't respond in 25 s")
+            trouble = "card.apple.com is taking too long to load."
+        }
+    }
 
     DisposableEffect(Unit) {
-        onDispose {
-            webView?.let { it.stopLoading(); it.destroy() }
-            CookieManager.getInstance().flush()
-        }
+        onDispose { CookieManager.getInstance().flush() }
     }
 
     Column(Modifier.fillMaxSize().background(Wallet.Bg).windowInsetsPadding(WindowInsets.statusBars)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             CircleButton(Icons.AutoMirrored.Filled.ArrowBack, "Back") {
                 val w = webView
-                if (w != null && canGoBack) w.goBack() else vm.back()
+                if (w != null && canGoBack && trouble == null) w.goBack() else vm.back()
             }
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(s.title, style = Wallet.Headline)
                 Text(status, style = Wallet.Caption, maxLines = 1)
             }
-            CircleButton(Icons.Default.Refresh, "Reload") { webView?.reload() }
+            CircleButton(Icons.Default.Refresh, "Reconnect") { reconnect() }
             Spacer(Modifier.width(8.dp))
             Box(Modifier.clip(RoundedCornerShape(22.dp)).background(Color.White)
                 .clickable { vm.back() }.padding(horizontal = 16.dp, vertical = 11.dp)) {
                 Text("Done", color = Color.Black, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             }
         }
-        if (!hint.isNullOrBlank()) {
+        if (!hint.isNullOrBlank() && trouble == null) {
             Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp))
                 .background(Wallet.Blue.copy(alpha = 0.18f)).padding(10.dp)) {
                 Text(hint.orEmpty(), color = Wallet.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             }
         }
-        if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, Modifier.fillMaxWidth().height(2.dp), color = Wallet.Blue, trackColor = Wallet.Bg)
+        if (progress in 1..99 && trouble == null) LinearProgressIndicator(progress = { progress / 100f }, Modifier.fillMaxWidth().height(2.dp), color = Wallet.Blue, trackColor = Wallet.Bg)
 
-        AndroidView(
-            modifier = Modifier.fillMaxSize().imePadding(),
-            factory = { c ->
-                createCardWebView(c, vm, s.path, payAmount = s.payAmount,
-                    onEvent = { e ->
-                        when (e) {
-                            WebEvent.SignInShown -> status = "Sign in with your Apple Account"
-                            is WebEvent.PayReady -> { status = "Review and tap Pay Now"; hint = "Check the bank, then tap Pay Now to send $${e.amount}" }
-                            WebEvent.PayDone, is WebEvent.PayError, WebEvent.PayUnknown -> {}
-                            is WebEvent.PayFillFailed -> { status = "Enter the amount below"; hint = "Couldn't fill it in automatically (${e.reason}). Enter $${String.format(java.util.Locale.US, "%.2f", s.payAmount ?: 0.0)} and tap Pay Now." }
-                            WebEvent.SignedIn -> if (s.autoClose) {
-                                // Back to the app right away; live sync loads your data in the background.
-                                status = "Signed in"
-                                vm.signedInFromWeb()
-                                webView?.stopLoading()
-                                vm.finishWebSession(0)
-                            }
-                            WebEvent.SyncStarted -> status = "Signed in · Syncing your account…"
-                            is WebEvent.Progress -> status = "Syncing · ${e.step}"
-                            is WebEvent.Done -> {
-                                status = if (e.partial) "Synced, with some gaps" else "Synced"
-                                if (s.autoClose) {
-                                    vm.say(if (e.partial) "Synced with some gaps. See Account Details → Sync Report." else "Your Apple Card is up to date")
-                                    vm.finishWebSession()
+        Box(Modifier.fillMaxSize()) {
+            key(attempt) {
+                var own by remember { mutableStateOf<WebView?>(null) }
+                DisposableEffect(Unit) { onDispose { own?.let { it.stopLoading(); it.destroy() } } }
+                AndroidView(
+                    modifier = Modifier.fillMaxSize().imePadding(),
+                    factory = { c ->
+                        createCardWebView(c, vm, s.path, payAmount = s.payAmount,
+                            onEvent = { e ->
+                                when (e) {
+                                    WebEvent.PageReady -> heardFromPage = true
+                                    is WebEvent.Trouble -> if (e.reason == null) {
+                                        if (trouble != null && heardFromPage) trouble = null
+                                    } else if (!signedIn || e.reason.startsWith("Couldn't reach")) {
+                                        trouble = e.reason
+                                    }
+                                    WebEvent.Crashed -> {
+                                        trouble = "The page stopped working."
+                                        // The dead view can't be touched again; drop it until Reconnect.
+                                        if (webView === own) webView = null
+                                    }
+                                    WebEvent.SignInShown -> { heardFromPage = true; trouble = null; status = "Sign in with your Apple Account" }
+                                    is WebEvent.PayReady -> { status = "Review and tap Pay Now"; hint = "Check the bank, then tap Pay Now to send $${e.amount}" }
+                                    WebEvent.PayDone, is WebEvent.PayError, WebEvent.PayUnknown -> {}
+                                    is WebEvent.PayFillFailed -> { status = "Enter the amount below"; hint = "Couldn't fill it in automatically (${e.reason}). Enter $${String.format(java.util.Locale.US, "%.2f", s.payAmount ?: 0.0)} and tap Pay Now." }
+                                    WebEvent.SignedIn -> {
+                                        heardFromPage = true; signedIn = true; trouble = null
+                                        if (s.autoClose) {
+                                            // Back to the app right away; live sync loads your data in the background.
+                                            status = "Signed in"
+                                            vm.signedInFromWeb()
+                                            webView?.stopLoading()
+                                            vm.finishWebSession(0)
+                                        }
+                                    }
+                                    WebEvent.SyncStarted -> { heardFromPage = true; signedIn = true; trouble = null; status = "Signed in · Syncing your account…" }
+                                    is WebEvent.Progress -> status = "Syncing · ${e.step}"
+                                    is WebEvent.Done -> {
+                                        status = if (e.partial) "Synced, with some gaps" else "Synced"
+                                        if (s.autoClose) {
+                                            vm.say(if (e.partial) "Synced with some gaps. See Account Details → Sync Report." else "Your Apple Card is up to date")
+                                            vm.finishWebSession()
+                                        }
+                                    }
                                 }
-                            }
-                        }
+                            },
+                            onProgress = { progress = it },
+                            onNavigated = { canGoBack = it.canGoBack() },
+                        ).also { own = it; webView = it }
                     },
-                    onProgress = { progress = it },
-                    onNavigated = { canGoBack = it.canGoBack() },
-                ).also { webView = it }
-            },
-        )
+                )
+            }
+            trouble?.let { reason ->
+                ReconnectPanel(
+                    reason = reason,
+                    onReconnect = { reconnect() },
+                    onStartOver = { reconnect(signOut = true) },
+                    onClose = { vm.back() },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Shown over the page when it's stuck (blank, failed to load or crashed): instead of a black screen,
+ * say what happened and offer a fresh attempt.
+ */
+@Composable
+private fun ReconnectPanel(reason: String, onReconnect: () -> Unit, onStartOver: () -> Unit, onClose: () -> Unit) {
+    Box(Modifier.fillMaxSize().background(Wallet.Bg).clickable(enabled = false) {}.padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Wallet.Surface).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(56.dp).clip(CircleShape).background(Wallet.Orange.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                val offline = reason.startsWith("Couldn't reach")
+                Icon(if (offline) Icons.Default.WifiOff else Icons.Default.Key, null, tint = Wallet.Orange, modifier = Modifier.size(28.dp))
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(if (reason.startsWith("Couldn't reach")) "You're Offline" else "Sign-In Didn't Finish", style = Wallet.Title2, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(8.dp))
+            Text("$reason Reconnect to open a fresh sign-in page and try again.",
+                style = Wallet.Subhead.copy(color = Wallet.Secondary), textAlign = TextAlign.Center)
+            Spacer(Modifier.height(22.dp))
+            PrimaryButton("Reconnect", Modifier.fillMaxWidth(), onClick = onReconnect)
+            Spacer(Modifier.height(10.dp))
+            PrimaryButton("Not Now", Modifier.fillMaxWidth(), dark = true, onClick = onClose)
+            Spacer(Modifier.height(16.dp))
+            Text("Still stuck? Sign Out and Start Over", color = Wallet.Blue, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onStartOver).padding(8.dp))
+        }
     }
 }
 
@@ -375,6 +505,8 @@ fun LiveSync(vm: AppViewModel) {
             createCardWebView(ctx, vm, "", background = true, light = !full, onProgress = { bump(it / 1000f) }, onEvent = { e ->
                 when (e) {
                     WebEvent.SignInShown -> { ready = false; vm.endBackgroundSync(needsSignIn = true) }
+                    // The hidden page died: stop using it. The next time the app opens, live sync starts afresh.
+                    WebEvent.Crashed -> { ready = false; vm.endBackgroundSync(needsSignIn = false) }
                     WebEvent.SignedIn, WebEvent.SyncStarted -> bump(0.12f, "Signed in")
                     is WebEvent.Progress -> if (e.pct >= 0) bump(e.pct, e.step)
                     is WebEvent.Done -> {
