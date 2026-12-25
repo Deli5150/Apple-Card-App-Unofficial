@@ -166,7 +166,7 @@ fun AccountScreen(vm: AppViewModel) {
     if (confirmClear) AlertDialog(
         onDismissRequest = { confirmClear = false }, containerColor = Wallet.Surface2,
         title = { Text("Remove all data?", color = Wallet.Text) },
-        text = { Text("Synced and imported transactions are deleted from this device and you're signed out of card.apple.com. Your actual account isn't affected.", color = Wallet.Secondary) },
+        text = { Text("Synced and imported transactions and any card details you saved are deleted from this device, and you're signed out of card.apple.com. Your actual account isn't affected.", color = Wallet.Secondary) },
         confirmButton = { TextButton({ confirmClear = false; signOutWeb(vm) {}; vm.clearAll() }) { Text("Remove", color = Wallet.Red) } },
         dismissButton = { TextButton({ confirmClear = false }) { Text("Cancel") } },
     )

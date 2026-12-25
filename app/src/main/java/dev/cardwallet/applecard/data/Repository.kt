@@ -26,6 +26,9 @@ class Repository(private val context: Context) {
     private val reportFile = File(context.filesDir, "sync_report.txt")
     private val sessionFile = File(context.filesDir, "web_session.txt")
 
+    /** Card details the user saved by hand (encrypted, on this phone only). */
+    val savedCard = SavedCardStore(context)
+
     /** Step-by-step result of the last sync (statuses and column names only — no amounts or merchants). */
     private val _report = MutableStateFlow<List<String>>(emptyList())
     val report: StateFlow<List<String>> = _report.asStateFlow()
@@ -164,6 +167,7 @@ class Repository(private val context: Context) {
         file.delete()
         reportFile.delete(); _report.value = emptyList()
         webSessionId = null
+        savedCard.clear()
         _captures.value = emptyList()
         _data.value = CardData()
     }
